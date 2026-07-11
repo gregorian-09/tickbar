@@ -103,6 +103,32 @@ impl PyBarSeries {
     fn __len__(&self) -> usize {
         self.inner.as_slice().len()
     }
+
+    /// Serialize bars to Arrow IPC format bytes.
+    ///
+    /// Requires the `arrow-export` feature.  The returned bytes can
+    /// be wrapped with PyArrow via
+    /// `pyarrow.ipc.open_stream(io.BytesIO(bytes)).read_all()`.
+    #[cfg(feature = "arrow-export")]
+    fn to_arrow_bytes(&self) -> PyResult<Vec<u8>> {
+        use pyo3::exceptions::PyRuntimeError;
+        let batch = self
+            .inner
+            .to_arrow()
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        let mut buf = Vec::new();
+        {
+            let mut writer = arrow::ipc::writer::StreamWriter::try_new(&mut buf, &batch.schema())
+                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+            writer
+                .write(&batch)
+                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+            writer
+                .finish()
+                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        }
+        Ok(buf)
+    }
 }
 
 /// High-performance tick-to-bar aggregator.
