@@ -39,8 +39,10 @@ pub struct BarAggregator {
     _forward_fill: bool,
     last_timestamp: Option<i64>,
     last_price: Option<i64>,
+    last_session: Option<(i64, i64)>,
     filter: Option<TickFilter>,
     computation: Arc<dyn BarComputation>,
+    calendar: Option<TradingCalendar>,
 }
 
 impl BarAggregator {
@@ -94,8 +96,10 @@ impl BarAggregator {
                     _forward_fill: forward_fill,
                     last_timestamp: None,
                     last_price: None,
+                    last_session: None,
                     filter: None,
                     computation: Arc::new(DefaultComputation),
+                    calendar: None,
                 };
             }
             _ => 0,
@@ -112,8 +116,10 @@ impl BarAggregator {
             _forward_fill: forward_fill,
             last_timestamp: None,
             last_price: None,
+            last_session: None,
             filter: None,
             computation: Arc::new(DefaultComputation),
+            calendar: None,
         }
     }
 
@@ -129,11 +135,23 @@ impl BarAggregator {
         self
     }
 
+    /// Set a trading calendar for session-aware aggregation.
+    ///
+    /// Ticks outside trading hours are silently skipped.  When a tick
+    /// crosses a session boundary, the current bar is finalized.
+    pub fn with_calendar(mut self, calendar: TradingCalendar) -> Self {
+        self.calendar = Some(calendar);
+        self
+    }
+
     /// Ingest a pre-sorted slice of ticks, skipping ordering validation.
     ///
     /// Caller guarantees ticks are monotonically increasing by timestamp.
     pub fn ingest_ticks_unchecked(&mut self, ticks: &[Tick]) {
         for tick in ticks {
+            if !self.check_calendar(tick.timestamp_nanos) {
+                continue;
+            }
             self.check_time_completion(tick.timestamp_nanos);
             self.computation
                 .update(&mut self.current_bar, tick.effective_price(), tick.effective_volume());
@@ -157,6 +175,10 @@ impl BarAggregator {
                 });
             }
             self.last_timestamp = Some(tick.timestamp_nanos);
+
+            if !self.check_calendar(tick.timestamp_nanos) {
+                continue;
+            }
 
             if let Some(ref filter) = self.filter
                 && let Err(e) = filter.check(tick, self.last_price)
@@ -184,6 +206,10 @@ impl BarAggregator {
     /// Caller guarantees ticks are monotonically increasing by timestamp.
     pub fn ingest_ticks_filtered(&mut self, ticks: &[Tick]) -> Result<(), crate::Error> {
         for tick in ticks {
+            if !self.check_calendar(tick.timestamp_nanos) {
+                continue;
+            }
+
             if let Some(ref filter) = self.filter
                 && let Err(e) = filter.check(tick, self.last_price)
             {
@@ -209,6 +235,9 @@ impl BarAggregator {
         let n = timestamps.len().min(prices.len()).min(volumes.len());
         for i in 0..n {
             let ts = timestamps[i];
+            if !self.check_calendar(ts) {
+                continue;
+            }
             self.check_time_completion(ts);
             self.computation.update(&mut self.current_bar, prices[i], volumes[i]);
             self.check_cumulative_completion();
@@ -233,6 +262,29 @@ impl BarAggregator {
             self.finalize_current_bar();
             self.start_new_bar(self.current_bar.start_time);
         }
+    }
+
+    /// Check if a tick is within trading hours (if a calendar is set).
+    /// Returns `Ok(true)` to keep the tick, `Ok(false)` to skip it silently.
+    fn check_calendar(&mut self, ts: i64) -> bool {
+        let Some(ref calendar) = self.calendar else {
+            return true;
+        };
+
+        if !calendar.is_trading_time(ts) {
+            return false;
+        }
+
+        // Check if tick crosses into a new session
+        let current_session = calendar.session_at(ts);
+        if let Some(ref last) = self.last_session
+            && *last != current_session
+        {
+            self.finalize_current_bar();
+            self.start_new_bar(ts);
+        }
+        self.last_session = Some(current_session);
+        true
     }
 
     fn start_new_bar(&mut self, ts: i64) {
@@ -388,6 +440,7 @@ pub struct TickAggregatorBuilder {
     symbol: String,
     filter: Option<TickFilter>,
     computation: Option<Arc<dyn BarComputation>>,
+    calendar: Option<TradingCalendar>,
 }
 
 impl Default for TickAggregatorBuilder {
@@ -403,6 +456,7 @@ impl Default for TickAggregatorBuilder {
             symbol: String::new(),
             filter: None,
             computation: None,
+            calendar: None,
         }
     }
 }
@@ -453,6 +507,12 @@ impl TickAggregatorBuilder {
         self
     }
 
+    /// Set a trading calendar for session-aware aggregation.
+    pub fn with_calendar(mut self, calendar: TradingCalendar) -> Self {
+        self.calendar = Some(calendar);
+        self
+    }
+
     /// Build the `TickAggregator`.
     pub fn build(self) -> crate::Result<TickAggregator> {
         let bar_type = self.bar_type.or_else(|| {
@@ -475,6 +535,9 @@ impl TickAggregatorBuilder {
         }
         if let Some(computation) = self.computation {
             aggregator = aggregator.with_computation(computation);
+        }
+        if let Some(calendar) = self.calendar {
+            aggregator = aggregator.with_calendar(calendar);
         }
 
         Ok(TickAggregator {
@@ -529,6 +592,25 @@ impl TradingCalendar {
                 }
             })
             .is_ok()
+    }
+
+    /// Find the session that contains the given timestamp.
+    ///
+    /// Returns `(start, end)` for the matching session, or `(0, 0)` if
+    /// the timestamp falls outside all sessions.
+    pub fn session_at(&self, timestamp_nanos: i64) -> (i64, i64) {
+        let idx = self
+            .sessions
+            .binary_search_by(|&(start, end)| {
+                if timestamp_nanos < start {
+                    std::cmp::Ordering::Greater
+                } else if timestamp_nanos >= end {
+                    std::cmp::Ordering::Less
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            });
+        idx.ok().map(|i| self.sessions[i]).unwrap_or((0, 0))
     }
 }
 
@@ -691,6 +773,22 @@ mod tests {
         assert_eq!(results.len(), 2);
         assert!(results.get("AAPL").unwrap().is_ok());
         assert!(results.get("GOOG").unwrap().is_ok());
+    }
+
+    #[test]
+    fn test_calendar_integration() {
+        let sessions = vec![(0, 60_000_000_000)];
+        let cal = TradingCalendar::new(sessions);
+        let tick_inside = Tick { timestamp_nanos: 30_000_000_000, price: 100, volume: 1000, flags: 0 };
+        let tick_outside = Tick { timestamp_nanos: 90_000_000_000, price: 200, volume: 500, flags: 0 };
+
+        let mut agg = BarAggregator::new(60_000_000_000, TimeAlignment::UTC, 8, 0, false, false, 0);
+        agg = agg.with_calendar(cal);
+        agg.ingest_ticks(&[tick_inside, tick_outside]).unwrap();
+        let bars = agg.finalize();
+        // Only one tick should have been processed (the outside one is skipped)
+        assert_eq!(bars.as_slice().len(), 1);
+        assert_eq!(bars.as_slice()[0].close, 100);
     }
 
     #[test]
