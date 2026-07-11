@@ -1,3 +1,4 @@
+use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::sync::Arc;
 
 use crate::alignment::TimeAlignment;
@@ -12,8 +13,6 @@ use std::time::Duration;
 pub struct AggregatorConfig {
     /// Bar interval in nanoseconds (for time-based bars).
     pub interval_nanos: i64,
-    /// Bar type and completion strategy.
-    pub bar_type: BarType,
     /// Time alignment strategy (for time-based bars).
     pub alignment: TimeAlignment,
     /// Whether to generate empty bars for gaps.
@@ -129,6 +128,11 @@ impl BarAggregator {
         self
     }
 
+    /// Set or replace the tick filter on an already-built aggregator.
+    pub fn set_filter(&mut self, filter: TickFilter) {
+        self.filter = Some(filter);
+    }
+
     /// Set a custom bar computation strategy.
     pub fn with_computation(mut self, computation: Arc<dyn BarComputation>) -> Self {
         self.computation = computation;
@@ -142,6 +146,11 @@ impl BarAggregator {
     pub fn with_calendar(mut self, calendar: TradingCalendar) -> Self {
         self.calendar = Some(calendar);
         self
+    }
+
+    /// Set or replace the trading calendar on an already-built aggregator.
+    pub fn set_calendar(&mut self, calendar: TradingCalendar) {
+        self.calendar = Some(calendar);
     }
 
     /// Ingest a pre-sorted slice of ticks, skipping ordering validation.
@@ -162,8 +171,6 @@ impl BarAggregator {
     /// Ingest a slice of ticks with ordering validation.
     ///
     /// Returns `OutOfOrderTick` if a tick arrives out of sequence.
-    /// Returns `TickFiltered` if the tick fails the configured filter
-    /// and the filter is set to reject.
     pub fn ingest_ticks(&mut self, ticks: &[Tick]) -> Result<(), crate::Error> {
         for tick in ticks {
             if let Some(last) = self.last_timestamp
@@ -184,7 +191,7 @@ impl BarAggregator {
                 && let Err(e) = filter.check(tick, self.last_price)
             {
                 if filter.reject {
-                    return Err(crate::Error::TickFiltered(e));
+                    return Err(crate::Error::InvalidConfiguration(e.to_string()));
                 }
                 continue;
             }
@@ -214,7 +221,7 @@ impl BarAggregator {
                 && let Err(e) = filter.check(tick, self.last_price)
             {
                 if filter.reject {
-                    return Err(crate::Error::TickFiltered(e));
+                    return Err(crate::Error::InvalidConfiguration(e.to_string()));
                 }
                 continue;
             }
@@ -413,14 +420,21 @@ impl TickAggregator {
     }
 
     /// Process a batch of ticks with the given config and return bars.
+    ///
+    /// Always uses time-based bars with the interval from `config.interval_nanos`.
+    /// For other bar types, use [`BarAggregator::with_bar_type`] or
+    /// [`TickAggregatorBuilder`].
     pub fn process_batch(
         ticks: &[Tick],
         config: AggregatorConfig,
         symbol: &str,
     ) -> crate::Result<BarSeries> {
         let first_ts = ticks.first().map_or(0, |t| t.timestamp_nanos);
+        let bar_type = BarType::Time {
+            interval: Duration::from_nanos(config.interval_nanos as u64),
+        };
         let mut agg = BarAggregator::with_bar_type(
-            config.bar_type.clone(),
+            bar_type,
             config.alignment,
             config.price_decimals,
             config.volume_decimals,
@@ -566,6 +580,10 @@ impl TickAggregatorBuilder {
 ///
 /// Each symbol's ticks are processed independently on separate rayon threads.
 /// Returns a map from symbol name to its `BarSeries`.
+///
+/// Always uses time-based bars with the interval from `config.interval_nanos`.
+/// For other bar types, use [`BarAggregator::with_bar_type`] or
+/// [`TickAggregatorBuilder`].
 pub fn aggregate_parallel(
     ticks_by_symbol: HashMap<String, Vec<Tick>>,
     config: AggregatorConfig,
@@ -580,6 +598,15 @@ pub fn aggregate_parallel(
         })
         .collect()
 }
+
+// SAFETY: all fields are unwind-safe: plain integers, Vec, Option, and Arc<dyn BarComputation>
+// which only calls `bar.update(price, volume)` and holds no UnsafeCell.
+impl UnwindSafe for BarAggregator {}
+impl RefUnwindSafe for BarAggregator {}
+impl UnwindSafe for TickAggregator {}
+impl RefUnwindSafe for TickAggregator {}
+impl UnwindSafe for TickAggregatorBuilder {}
+impl RefUnwindSafe for TickAggregatorBuilder {}
 
 /// A simple trading calendar that defines valid trading sessions.
 #[derive(Clone, Debug)]
@@ -742,7 +769,6 @@ mod tests {
         }];
         let config = AggregatorConfig {
             interval_nanos: 60_000_000_000,
-            bar_type: BarType::Time { interval: Duration::from_secs(60) },
             alignment: TimeAlignment::UTC,
             fill_gaps: false,
             forward_fill: false,
@@ -777,7 +803,6 @@ mod tests {
         );
         let config = AggregatorConfig {
             interval_nanos: 60_000_000_000,
-            bar_type: BarType::Time { interval: Duration::from_secs(60) },
             alignment: TimeAlignment::UTC,
             fill_gaps: false,
             forward_fill: false,

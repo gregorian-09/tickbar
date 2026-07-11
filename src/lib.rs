@@ -9,43 +9,133 @@
 //! time alignment, gap filling, VWAP, and corporate action adjustments.
 //! Processes up to **119M ticks/second** from native Rust.
 //!
+//! # Architecture
+//!
+//! tickbar processes market data through five stages:
+//!
+//! ```text
+//!      ┌─────────────────────┐
+//!      │    Tick ingestion    │  Tick / TickBuffer / MmapTickReader
+//!      └──────────┬──────────┘
+//!                 ▼
+//!      ┌─────────────────────┐
+//!      │   Pre-processing     │  TickFilter / TradeClassifier / TradingCalendar
+//!      └──────────┬──────────┘
+//!                 ▼
+//!      ┌─────────────────────┐
+//!      │  Bar aggregation     │  TickAggregator / BarAggregator / BarComputation
+//!      └──────────┬──────────┘
+//!                 ▼
+//!      ┌─────────────────────┐
+//!      │       Output         │  BarSeries (CSV / Arrow / Polars / resample)
+//!      └──────────┬──────────┘
+//!                 ▼
+//!      ┌─────────────────────┐
+//!      │  Adjustments         │  Split / dividend backward adjustment
+//!      └─────────────────────┘
+//! ```
+//!
 //! # Install
 //!
 //! ```toml
 //! [dependencies]
-//! tickbar = "0.1"
+//! tickbar = "0.2"
 //! ```
 //!
 //! Optional feature flags:
 //!
 //! ```toml
 //! [dependencies]
-//! tickbar = { version = "0.1", default-features = false }   # no Python bindings
-//! tickbar = { version = "0.1", features = ["arrow-export"] }  # + Arrow IPC
-//! tickbar = { version = "0.1", features = ["polars-export"] } # + Polars DataFrame
+//! tickbar = { version = "0.2", default-features = false }   # no Python bindings
+//! tickbar = { version = "0.2", features = ["arrow-export"] }  # + Arrow IPC
+//! tickbar = { version = "0.2", features = ["polars-export"] } # + Polars DataFrame
 //! ```
 //!
 //! # Core concepts
 //!
-//! tickbar models tick-to-bar aggregation in three layers:
+//! ## Tick data model
 //!
-//! - **Tick ingestion** — [`Tick`] is a 32-byte `repr(C)` struct holding
-//!   `timestamp_nanos`, fixed-point `price`, fixed-point `volume`, and
-//!   `flags`. Use [`TickBuffer`] for batched ingestion with ordering
-//!   and dedup policies. Use [`MmapTickReader`] for memory-mapped I/O
-//!   from binary tick files.
+//! [`Tick`] is a 32-byte `repr(C)` struct with four fields:
 //!
-//! - **Bar aggregation** — [`TickAggregator`] is a one-pass state machine
-//!   built via its [`TickAggregatorBuilder`]. It advances bar boundaries
-//!   on each tick, optionally fills gaps, and tracks per-bar VWAP.
-//!   [`BarAggregator`] is the lower-level engine. Use [`aggregate_parallel`]
-//!   for multi-symbol parallelism.
+//! | Field | Type | Trade tick | Quote tick |
+//! |-------|------|------------|------------|
+//! | `timestamp_nanos` | `i64` | UTC nanosecond epoch | same |
+//! | `price` | `i64` | Execution price | Bid price |
+//! | `volume` | `i64` | Shares traded | Ask price |
+//! | `flags` | `u64` | `0` | `1` |
 //!
-//! - **Output** — [`BarSeries`] holds completed [`Bar`]s for one symbol.
-//!   Export to CSV, Arrow IPC, or Polars DataFrame. Resample to a wider
-//!   interval. Apply split/dividend adjustments.
+//! Quote ticks store bid/ask directly in price/volume, saving 8 bytes vs
+//! a separate struct. Access via [`Tick::bid()`], [`Tick::ask()`],
+//! [`Tick::spread()`], [`Tick::mid_price()`].
+//!
+//! ## Bar types
+//!
+//! | Bar type | Trigger condition | Use case |
+//! |----------|------------------|----------|
+//! | [`BarType::Time`] | Fixed time interval elapses | Standard charting |
+//! | [`BarType::Volume`] | Cumulative volume ≥ threshold | Volume-sampled analysis |
+//! | [`BarType::TickCount`] | Tick count ≥ threshold | High-frequency activity |
+//! | [`BarType::Dollar`] | Σ(price×volume) ≥ threshold | Capital-risk-normalized |
+//!
+//! ## VWAP calculation
+//!
+//! VWAP = Σ(price × volume) / Σ(volume)
+//!
+//! Computed incrementally per bar using [`BarBuilder::vwap_numerator`]
+//! and [`BarBuilder::volume_sum`]. Available on every [`Bar`] via
+//! [`Bar::vwap`].
+//!
+//! ## Trade classification
+//!
+//! [`TradeClassifier`] implements the **Lee-Ready (1991)** algorithm:
+//!
+//! 1. **Quote rule**: If trade price > mid price → **Buy**.
+//!    If trade price < mid price → **Sell**.
+//! 2. **Tick rule** (when price ≈ mid): If price rose from last trade → **Buy**.
+//!    If price fell → **Sell**.
+//! 3. If no quote or prior trade available → **Neutral**.
+//!
+//! ## Tick filtering
+//!
+//! [`TickFilter`] validates each tick against configurable bounds:
+//!
+//! - `min_price` / `max_price` — absolute price range
+//! - `max_volume` — maximum trade size
+//! - `max_price_change` — maximum jump from previous tick
+//! - `reject` — if `true`, violations return [`Error::InvalidConfiguration`];
+//!   if `false`, violations are silently skipped
+//!
+//! ## Trading calendar
+//!
+//! [`TradingCalendar`] defines a set of `(start_nanos, end_nanos)` sessions.
+//! Ticks outside all sessions are silently skipped. When a tick crosses a
+//! session boundary, the current bar is finalized and a new one starts.
+//!
+//! ## Time alignment
+//!
+//! [`TimeAlignment`] controls where bar boundaries fall:
+//!
+//! - [`TimeAlignment::UTC`] — truncates to the interval boundary in UTC
+//!   (produces `:00`, `:15`, `:30`, `:45` bars for a 15-min interval)
+//! - [`TimeAlignment::Custom`] — applies a nanosecond offset
+//!   (e.g., for exchange-local time alignment)
+//!
+//! ## Custom bar computation
+//!
+//! Implement [`BarComputation`] to define non-standard OHLCV logic.
+//! The default `DefaultComputation` delegates to [`BarBuilder::update()`].
+//!
+//! # Feature flags
+//!
+//! | Feature | Description | Default |
+//! |---------|-------------|---------|
+//! | `python` | PyO3 bindings for maturin | yes |
+//! | `arrow-export` | Arrow IPC export via [`BarSeries::to_arrow`] | no |
+//! | `polars-export` | Polars DataFrame export + arrow | no |
 //!
 //! # Quick start
+//!
+//! ## Basic time bars
 //!
 //! ```rust
 //! use tickbar::{TickAggregator, Tick};
@@ -66,7 +156,116 @@
 //! # Ok::<_, tickbar::Error>(())
 //! ```
 //!
+//! ## Volume bars
+//!
+//! ```rust
+//! use tickbar::{BarAggregator, BarType, TimeAlignment, Tick};
+//!
+//! // Bar completes every 2500 units of volume
+//! let mut agg = BarAggregator::with_bar_type(
+//!     BarType::Volume { threshold: 2500 },
+//!     TimeAlignment::UTC, 8, 0, false, false, 0,
+//! );
+//!
+//! agg.ingest_ticks(&[
+//!     Tick::from_trade(0, 100.0, 1000.0),
+//!     Tick::from_trade(1, 110.0, 2000.0),  // cumulative = 3000 ≥ 2500 → bar closes
+//!     Tick::from_trade(2, 105.0, 1500.0),
+//! ]).unwrap();
+//!
+//! let bars = agg.finalize();
+//! assert_eq!(bars.as_slice().len(), 2);
+//! assert_eq!(bars.as_slice()[0].volume, 3000);
+//! assert_eq!(bars.as_slice()[0].close, 110);
+//! # Ok::<_, tickbar::Error>(())
+//! ```
+//!
+//! ## Dollar bars
+//!
+//! ```rust
+//! use tickbar::{BarAggregator, BarType, TimeAlignment, Tick};
+//!
+//! let mut agg = BarAggregator::with_bar_type(
+//!     BarType::Dollar { threshold: 200_000 },
+//!     TimeAlignment::UTC, 8, 0, false, false, 0,
+//! );
+//!
+//! // tick 0: 100 × 1000 = $100K, tick 1: 110 × 1000 = $110K → total $210K ≥ $200K
+//! agg.ingest_ticks(&[
+//!     Tick::from_trade(0, 100.0, 1000.0),
+//!     Tick::from_trade(1, 110.0, 1000.0),
+//! ]).unwrap();
+//!
+//! assert_eq!(agg.peek_completed().len(), 1);
+//! # Ok::<_, tickbar::Error>(())
+//! ```
+//!
+//! ## Tick bars
+//!
+//! ```rust
+//! use tickbar::{BarAggregator, BarType, TimeAlignment, Tick};
+//!
+//! let mut agg = BarAggregator::with_bar_type(
+//!     BarType::TickCount { threshold: 3 },
+//!     TimeAlignment::UTC, 8, 0, false, false, 0,
+//! );
+//!
+//! agg.ingest_ticks(&[
+//!     Tick::from_trade(0, 100.0, 1000.0),
+//!     Tick::from_trade(1, 101.0, 500.0),
+//!     Tick::from_trade(2, 102.0, 700.0),   // 3rd tick → bar closes
+//!     Tick::from_trade(3, 103.0, 900.0),
+//! ]).unwrap();
+//!
+//! let bars = agg.finalize();
+//! assert_eq!(bars.as_slice().len(), 2);
+//! assert_eq!(bars.as_slice()[0].tick_count, 3);
+//! # Ok::<_, tickbar::Error>(())
+//! ```
+//!
+//! ## With filter, calendar, and classification
+//!
+//! ```rust
+//! use std::time::Duration;
+//! use tickbar::{
+//!     TickAggregator, Tick, TickFilter, TradingCalendar,
+//!     TradeClassifier, TradeDirection,
+//! };
+//!
+//! // Build aggregator with filter, calendar, and classification
+//! let mut agg = TickAggregator::builder()
+//!     .interval(Duration::from_secs(60))
+//!     .symbol("SPY")
+//!     .with_filter(TickFilter {
+//!         max_price: 10_000_000,
+//!         max_price_change: 50_000,
+//!         ..Default::default()
+//!     })
+//!     .with_calendar(TradingCalendar::new(vec![
+//!         (52200_000_000_000, 75600_000_000_000),
+//!     ]))
+//!     .build()?;
+//!
+//! // Classify trades
+//! let mut clf = TradeClassifier::new();
+//! clf.update_quote(Tick::from_quote(0, 99_000.0, 101_000.0, 1000.0, 500.0));
+//!
+//! let trade = Tick::from_trade(1, 101_000.0, 1000.0);
+//! assert_eq!(clf.classify_trade(&trade), TradeDirection::Buy);
+//! agg.push_tick(trade)?;
+//!
+//! // Peek at in-progress bar
+//! if let Some(bar) = agg.current_bar() {
+//!     println!("In progress: open={}, close={}", bar.open, bar.close);
+//! }
+//!
+//! let bars = agg.finalize();
+//! # Ok::<_, tickbar::Error>(())
+//! ```
+//!
 //! # Batch processing
+//!
+//! ## From TickBuffer
 //!
 //! Use [`TickBuffer`] to collect ticks with configurable ordering
 //! and duplicate policies, then ingest as a batch:
@@ -94,10 +293,53 @@
 //! # Ok::<_, tickbar::Error>(())
 //! ```
 //!
+//! ## From parallel arrays
+//!
+//! ```rust
+//! use tickbar::{BarAggregator, TimeAlignment};
+//!
+//! let mut agg = BarAggregator::new(
+//!     60_000_000_000, TimeAlignment::UTC, 8, 0, false, false, 0,
+//! );
+//!
+//! let timestamps = vec![0i64, 30_000_000_000, 60_000_000_000];
+//! let prices = vec![100_000_000i64, 100_500_000, 101_000_000];
+//! let volumes = vec![1000i64, 500, 750];
+//!
+//! agg.ingest_from_arrays(&timestamps, &prices, &volumes);
+//! let bars = agg.finalize();
+//! assert_eq!(bars.as_slice().len(), 2);  // 1 completed + 1 in-progress
+//! ```
+//!
+//! ## Single-shot process_batch
+//!
+//! ```rust
+//! use std::time::Duration;
+//! use tickbar::{TickAggregator, Tick, AggregatorConfig, TimeAlignment};
+//!
+//! let ticks = vec![
+//!     Tick::from_trade(0, 100.0, 1000.0),
+//!     Tick::from_trade(30_000_000_000, 100.5, 500.0),
+//! ];
+//!
+//! let config = AggregatorConfig {
+//!     interval_nanos: 60_000_000_000,
+//!     alignment: TimeAlignment::UTC,
+//!     fill_gaps: false,
+//!     forward_fill: false,
+//!     price_decimals: 8,
+//!     volume_decimals: 0,
+//! };
+//!
+//! let series = TickAggregator::process_batch(&ticks, config, "AAPL")?;
+//! assert_eq!(series.as_slice().len(), 1);
+//! # Ok::<_, tickbar::Error>(())
+//! ```
+//!
 //! # Gap filling
 //!
-//! Enable gap filling on the builder to produce empty bars for
-//! periods with no trading activity:
+//! Enable gap filling to produce empty bars for inactive periods.
+//! Optionally forward-fill the last close price into empty bars:
 //!
 //! ```rust
 //! use tickbar::{TickAggregator, Tick};
@@ -121,12 +363,11 @@
 //!
 //! # Parallel multi-symbol
 //!
-//! Distribute ticks by symbol, then aggregate in parallel:
+//! Distribute ticks by symbol, then aggregate in parallel via rayon:
 //!
 //! ```rust
 //! use std::collections::HashMap;
-//! use std::time::Duration;
-//! use tickbar::{Tick, AggregatorConfig, BarType, TimeAlignment, aggregate_parallel};
+//! use tickbar::{Tick, AggregatorConfig, TimeAlignment, aggregate_parallel};
 //!
 //! let mut ticks_by_symbol: HashMap<String, Vec<Tick>> = HashMap::new();
 //! ticks_by_symbol.insert(
@@ -142,7 +383,6 @@
 //!
 //! let config = AggregatorConfig {
 //!     interval_nanos: 60_000_000_000,
-//!     bar_type: BarType::Time { interval: Duration::from_secs(60) },
 //!     alignment: TimeAlignment::UTC,
 //!     fill_gaps: false,
 //!     forward_fill: false,
@@ -189,19 +429,9 @@
 //! assert_eq!(series.as_slice()[0].volume, 400_000);     // 100_000 * 4
 //! ```
 //!
-//! # Python
-//!
-//! ```python
-//! from tickbar import TickAggregator, Tick
-//!
-//! agg = TickAggregator(interval_secs=60)
-//! agg.push_tick(Tick(0, 100.0, 1000.0))
-//! bars = agg.finalize()
-//! ```
-//!
 //! # Memory-mapped file reader
 //!
-//! Read packed `Tick` binary files via `mmap`:
+//! Read packed 32-byte `Tick` binary files via mmap:
 //!
 //! ```rust
 //! use tickbar::{MmapTickReader, BarAggregator, TimeAlignment};
@@ -242,9 +472,31 @@
 //! # Ok::<_, Box<dyn std::error::Error>>(())
 //! ```
 //!
+//! # Resampling
+//!
+//! Resample a completed bar series to a wider interval (must be an integer
+//! multiple of the original interval):
+//!
+//! ```rust
+//! use tickbar::{BarSeries, Bar};
+//!
+//! let mut s = BarSeries::new("TEST", 60_000_000_000); // 1-min bars
+//! for i in 0..4 {
+//!     s.push(Bar {
+//!         timestamp_nanos: i * 60_000_000_000,
+//!         open: 100 + i, high: 110 + i, low: 90 + i,
+//!         close: 105 + i, volume: 1000, tick_count: 5, vwap: 102 + i,
+//!     });
+//! }
+//!
+//! let resampled = s.resample(120_000_000_000).unwrap(); // → 2-min bars
+//! assert_eq!(resampled.as_slice().len(), 2);
+//! ```
+//!
 //! # Trading calendar
 //!
-//! Filter ticks outside of trading hours:
+//! Filter ticks outside of trading hours and finalize bars on session
+//! boundaries:
 //!
 //! ```rust
 //! use tickbar::{TradingCalendar, Tick};
@@ -260,6 +512,64 @@
 //! assert!(!cal.is_trading_time(tick.timestamp_nanos));
 //! ```
 //!
+//! # Python bindings
+//!
+//! Full Python API via maturin. All features are exposed:
+//!
+//! ```python
+//! from tickbar import (
+//!     TickAggregator, Tick, TickFilter, TickBuffer,
+//!     TradingCalendar, TradeClassifier, TradeDirection,
+//! )
+//!
+//! # Bar types
+//! agg = TickAggregator(interval_secs=60)            # time bars
+//! agg = TickAggregator.volume_bar(threshold=10000)   # volume bars
+//! agg = TickAggregator.tick_bar(threshold=100)        # tick bars
+//! agg = TickAggregator.dollar_bar(threshold=1_000_000) # dollar bars
+//!
+//! # Quote ticks
+//! quote = Tick.from_quote(0, 99.0, 101.0)
+//! print(quote.bid(), quote.ask(), quote.spread(), quote.mid_price())
+//!
+//! # Filter + calendar
+//! flt = TickFilter()
+//! flt.max_price = 1_000_000
+//! agg.set_filter(flt)
+//! cal = TradingCalendar([(52200_000_000_000, 75600_000_000_000)])
+//! agg.set_calendar(cal)
+//!
+//! # Streaming iterator
+//! agg.push_tick(Tick(0, 100.0, 1000.0))
+//! for bar in agg:
+//!     print(bar)
+//!
+//! # In-flight bar
+//! partial = agg.current_bar()
+//!
+//! # Arrow export (requires arrow-export feature)
+//! bars = agg.finalize()
+//! bytes = bars.to_arrow_bytes()
+//!
+//! # Trade classification
+//! clf = TradeClassifier()
+//! clf.update_quote(Tick.from_quote(0, 99.0, 101.0))
+//! direction = clf.classify_trade(Tick(1, 100.0, 100.0))
+//! ```
+//!
+//! ## Zero-copy numpy ingestion
+//!
+//! ```python
+//! import numpy as np
+//! from tickbar import TickAggregator
+//!
+//! agg = TickAggregator(interval_secs=60)
+//! ts = np.array([0, 30_000_000_000], dtype=np.int64)
+//! price = np.array([100_000_000, 100_500_000], dtype=np.int64)
+//! volume = np.array([1000, 500], dtype=np.int64)
+//! agg.push_from_numpy(ts, price, volume)     # zero-copy
+//! ```
+//!
 //! # Performance
 //!
 //! | Path | Throughput | vs pandas |
@@ -271,22 +581,72 @@
 //!
 //! Benchmarked on 70K synthetic ticks from 9 S&P tickers via yfinance.
 //!
-//! # Feature flags
+//! ## Zero-copy data paths
 //!
-//! | Feature | Description | Default |
-//! |---------|-------------|---------|
-//! | `python` | PyO3 bindings for maturin | yes |
-//! | `arrow-export` | Arrow IPC export via `to_arrow()` | no |
-//! | `polars-export` | Polars DataFrame export + arrow | no |
+//! | Method | Copies | Best for |
+//! |--------|--------|----------|
+//! | `push_from_buffer()` / `push_from_numpy()` | 0 | Production Python pipelines |
+//! | `push_from_bytes()` | 0 | Binary file replay |
+//! | `ingest_ticks_unchecked()` | 0 | Rust hot path |
+//! | `ingest_from_arrays()` | 0 | Rust slice input |
+//! | `push_from_arrays()` | 1 (into Vec) | Ad-hoc Python scripts |
+//!
+//! # Error handling
+//!
+//! ```rust
+//! pub enum Error {
+//!     /// Ticks arrived out of chronological order.
+//!     OutOfOrderTick { current: i64, previous: i64 },
+//!
+//!     /// Invalid configuration or tick filter violation.
+//!     InvalidConfiguration(String),
+//! }
+//! ```
+//!
+//! All fallible aggregation methods return [`Result`]`<_, `[`enum@crate::Error`]`>`.
+//! Use the `?` operator to propagate:
+//!
+//! ```rust
+//! use tickbar::{TickAggregator, Tick};
+//! use std::time::Duration;
+//!
+//! fn process(ticks: &[Tick]) -> tickbar::Result<()> {
+//!     let mut agg = TickAggregator::builder()
+//!         .interval(Duration::from_secs(60))
+//!         .symbol("AAPL")
+//!         .build()?;
+//!     agg.push_ticks(ticks)?;  // propagates OutOfOrderTick
+//!     Ok(())
+//! }
+//! ```
 //!
 //! # Quality and CI guarantees
 //!
 //! The repository CI enforces:
 //!
-//! - `cargo test --workspace` (25 unit + 9 integration + 1 doc test)
+//! - `cargo test --workspace` (46 unit + 7 integration + 9 doc tests)
 //! - `cargo clippy --all-features` (zero warnings)
 //! - `RUSTFLAGS="-D missing_docs" cargo doc --no-deps` (100% docs coverage)
 //! - `cargo-semver-checks` on release candidates
+//!
+//! # Migration guide
+//!
+//! ## 0.1.x → 0.2.0
+//!
+//! - **`process_batch` signature unchanged** — time bars only.
+//!   Use [`BarAggregator::with_bar_type`] for volume/tick/dollar bars.
+//! - **`Error::TickFiltered` removed** — filtered ticks return
+//!   [`Error::InvalidConfiguration`] instead.
+//! - **`BarBuilder` private field** — `imbalance` added for future
+//!   imbalance-bars support. Use [`BarBuilder::new()`] instead of struct
+//!   literals from outside the crate.
+//! - **New types** — [`BarType`], [`BarComputation`], [`TradeClassifier`],
+//!   [`TradeDirection`], [`TickFilter`], [`TickFilterError`],
+//!   [`TradingCalendar`].
+//! - **Python** — `Tick.from_quote()` classmethod, `TradeDirection`,
+//!   `TradeClassifier`, `TickFilter`, `TradingCalendar`,
+//!   `TickAggregator.volume_bar()/tick_bar()/dollar_bar()`,
+//!   `set_filter()`, `set_calendar()`.
 //!
 //! # Support
 //!
@@ -336,9 +696,6 @@ pub enum Error {
     /// The provided configuration is invalid.
     #[error("invalid configuration: {0}")]
     InvalidConfiguration(String),
-    /// A tick was rejected by a validation filter.
-    #[error("tick filtered: {0}")]
-    TickFiltered(#[from] TickFilterError),
 }
 
 /// Alias for `Result<T, tickbar::Error>`.

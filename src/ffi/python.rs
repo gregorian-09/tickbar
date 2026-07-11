@@ -1,5 +1,9 @@
-use crate::aggregator::TickAggregator as RustTickAggregator;
+use std::panic::{RefUnwindSafe, UnwindSafe};
+
+use crate::aggregator::{TickAggregator as RustTickAggregator, TradingCalendar as RustTradingCalendar};
 use crate::bar::BarSeries as RustBarSeries;
+use crate::classification::{TradeClassifier as RustTradeClassifier, TradeDirection as RustTradeDirection};
+use crate::filter::TickFilter as RustTickFilter;
 use crate::tick::Tick as RustTick;
 use pyo3::buffer::PyBuffer;
 use pyo3::prelude::*;
@@ -66,6 +70,170 @@ impl PyTick {
     fn mid_price(&self) -> i64 {
         self.inner.mid_price()
     }
+
+    /// Create a quote tick from bid/ask prices.
+    #[staticmethod]
+    fn from_quote(timestamp: i64, bid: f64, ask: f64) -> Self {
+        PyTick {
+            inner: RustTick::from_quote(timestamp, bid, ask, 0.0, 0.0),
+        }
+    }
+}
+
+/// Direction of a trade classified by the Lee-Ready algorithm.
+#[pyclass(name = "TradeDirection", eq, eq_int, skip_from_py_object)]
+#[derive(Clone, Copy, PartialEq)]
+pub enum PyTradeDirection {
+    /// Buyer-initiated trade.
+    Buy,
+    /// Seller-initiated trade.
+    Sell,
+    /// Unable to classify.
+    Neutral,
+}
+
+impl From<RustTradeDirection> for PyTradeDirection {
+    fn from(d: RustTradeDirection) -> Self {
+        match d {
+            RustTradeDirection::Buy => PyTradeDirection::Buy,
+            RustTradeDirection::Sell => PyTradeDirection::Sell,
+            RustTradeDirection::Neutral => PyTradeDirection::Neutral,
+        }
+    }
+}
+
+/// Lee-Ready trade classifier for classifying trades as buy/sell.
+#[pyclass(name = "TradeClassifier")]
+pub struct PyTradeClassifier {
+    inner: RustTradeClassifier,
+}
+
+#[pymethods]
+impl PyTradeClassifier {
+    #[new]
+    fn new() -> Self {
+        PyTradeClassifier {
+            inner: RustTradeClassifier::new(),
+        }
+    }
+
+    /// Update the classifier with a quote tick.
+    fn update_quote(&mut self, quote: &PyTick) {
+        self.inner.update_quote(quote.inner);
+    }
+
+    /// Classify a trade tick using the Lee-Ready algorithm.
+    fn classify_trade(&mut self, trade: &PyTick) -> PyTradeDirection {
+        self.inner.classify_trade(&trade.inner).into()
+    }
+
+    /// Returns the last known mid price, or None.
+    fn last_mid_price(&self) -> Option<i64> {
+        self.inner.last_mid_price()
+    }
+
+    /// Resets all internal state.
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+}
+
+/// Configuration for tick-level validation filters.
+#[pyclass(name = "TickFilter", skip_from_py_object)]
+#[derive(Clone)]
+pub struct PyTickFilter {
+    inner: RustTickFilter,
+}
+
+#[pymethods]
+impl PyTickFilter {
+    #[new]
+    fn new() -> Self {
+        PyTickFilter {
+            inner: RustTickFilter::default(),
+        }
+    }
+
+    /// Minimum allowed price (0 = disabled).
+    #[getter]
+    fn get_min_price(&self) -> i64 {
+        self.inner.min_price
+    }
+
+    #[setter]
+    fn set_min_price(&mut self, val: i64) {
+        self.inner.min_price = val;
+    }
+
+    /// Maximum allowed price (0 = disabled).
+    #[getter]
+    fn get_max_price(&self) -> i64 {
+        self.inner.max_price
+    }
+
+    #[setter]
+    fn set_max_price(&mut self, val: i64) {
+        self.inner.max_price = val;
+    }
+
+    /// Maximum allowed volume (0 = disabled).
+    #[getter]
+    fn get_max_volume(&self) -> i64 {
+        self.inner.max_volume
+    }
+
+    #[setter]
+    fn set_max_volume(&mut self, val: i64) {
+        self.inner.max_volume = val;
+    }
+
+    /// Maximum absolute price change from previous tick (0 = disabled).
+    #[getter]
+    fn get_max_price_change(&self) -> i64 {
+        self.inner.max_price_change
+    }
+
+    #[setter]
+    fn set_max_price_change(&mut self, val: i64) {
+        self.inner.max_price_change = val;
+    }
+
+    /// If True, reject violating ticks with error; if False, skip silently.
+    #[getter]
+    fn get_reject(&self) -> bool {
+        self.inner.reject
+    }
+
+    #[setter]
+    fn set_reject(&mut self, val: bool) {
+        self.inner.reject = val;
+    }
+}
+
+/// Trading calendar defining valid market sessions.
+#[pyclass(name = "TradingCalendar")]
+pub struct PyTradingCalendar {
+    inner: RustTradingCalendar,
+}
+
+#[pymethods]
+impl PyTradingCalendar {
+    #[new]
+    fn new(sessions: Vec<(i64, i64)>) -> Self {
+        PyTradingCalendar {
+            inner: RustTradingCalendar::new(sessions),
+        }
+    }
+
+    /// Returns True if the timestamp falls within a trading session.
+    fn is_trading_time(&self, timestamp_nanos: i64) -> bool {
+        self.inner.is_trading_time(timestamp_nanos)
+    }
+
+    /// Returns (start, end) of the session containing the timestamp, or (0, 0).
+    fn session_at(&self, timestamp_nanos: i64) -> (i64, i64) {
+        self.inner.session_at(timestamp_nanos)
+    }
 }
 
 /// A series of aggregated OHLCV bars.
@@ -131,7 +299,14 @@ impl PyBarSeries {
     }
 }
 
+// SAFETY: wraps RustTickAggregator which is manually UnwindSafe.
+impl UnwindSafe for PyTickAggregator {}
+impl RefUnwindSafe for PyTickAggregator {}
+
 /// High-performance tick-to-bar aggregator.
+///
+/// Supports time, volume, tick-count, and dollar bars.
+/// Configure filters, trading calendars, and iterate over completed bars.
 #[pyclass(name = "TickAggregator")]
 pub struct PyTickAggregator {
     inner: Option<RustTickAggregator>,
@@ -141,6 +316,7 @@ pub struct PyTickAggregator {
 
 #[pymethods]
 impl PyTickAggregator {
+    /// Create a time-based aggregator with the given interval in seconds.
     #[new]
     fn new(interval_secs: u64) -> PyResult<Self> {
         let agg = RustTickAggregator::builder()
@@ -152,6 +328,66 @@ impl PyTickAggregator {
             bars_iter: Vec::new(),
             bars_idx: 0,
         })
+    }
+
+    /// Create a volume-based aggregator (bar closes after threshold volume).
+    #[staticmethod]
+    fn volume_bar(threshold: i64) -> PyResult<Self> {
+        let agg = RustTickAggregator::builder()
+            .bar_type(crate::bar::BarType::Volume { threshold })
+            .build()
+            .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+        Ok(PyTickAggregator {
+            inner: Some(agg),
+            bars_iter: Vec::new(),
+            bars_idx: 0,
+        })
+    }
+
+    /// Create a tick-count-based aggregator (bar closes after N ticks).
+    #[staticmethod]
+    fn tick_bar(threshold: u32) -> PyResult<Self> {
+        let agg = RustTickAggregator::builder()
+            .bar_type(crate::bar::BarType::TickCount { threshold })
+            .build()
+            .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+        Ok(PyTickAggregator {
+            inner: Some(agg),
+            bars_iter: Vec::new(),
+            bars_idx: 0,
+        })
+    }
+
+    /// Create a dollar-based aggregator (bar closes after threshold dollar value).
+    #[staticmethod]
+    fn dollar_bar(threshold: i64) -> PyResult<Self> {
+        let agg = RustTickAggregator::builder()
+            .bar_type(crate::bar::BarType::Dollar { threshold })
+            .build()
+            .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+        Ok(PyTickAggregator {
+            inner: Some(agg),
+            bars_iter: Vec::new(),
+            bars_idx: 0,
+        })
+    }
+
+    /// Set a tick filter on this aggregator.
+    fn set_filter(&mut self, filter: &PyTickFilter) -> PyResult<()> {
+        let agg = self.inner.as_mut().ok_or_else(|| {
+            pyo3::exceptions::PyValueError::new_err("aggregator already finalized")
+        })?;
+        agg.aggregator.set_filter(filter.inner.clone());
+        Ok(())
+    }
+
+    /// Set a trading calendar on this aggregator.
+    fn set_calendar(&mut self, calendar: &PyTradingCalendar) -> PyResult<()> {
+        let agg = self.inner.as_mut().ok_or_else(|| {
+            pyo3::exceptions::PyValueError::new_err("aggregator already finalized")
+        })?;
+        agg.aggregator.set_calendar(calendar.inner.clone());
+        Ok(())
     }
 
     fn __iter__(slf: PyRefMut<'_, Self>) -> PyRefMut<'_, Self> {
@@ -334,6 +570,10 @@ impl PyTickAggregator {
 #[pymodule]
 fn tickbar(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyTick>()?;
+    m.add_class::<PyTradeDirection>()?;
+    m.add_class::<PyTradeClassifier>()?;
+    m.add_class::<PyTickFilter>()?;
+    m.add_class::<PyTradingCalendar>()?;
     m.add_class::<PyBarSeries>()?;
     m.add_class::<PyTickAggregator>()?;
     Ok(())

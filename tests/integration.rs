@@ -101,7 +101,6 @@ fn test_parallel_multi_symbol() {
 
     let config = tickbar::AggregatorConfig {
         interval_nanos: 300_000_000_000,
-        bar_type: tickbar::BarType::Time { interval: std::time::Duration::from_secs(300) },
         alignment: TimeAlignment::UTC,
         fill_gaps: false,
         forward_fill: false,

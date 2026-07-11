@@ -306,7 +306,7 @@ pub struct BarBuilder {
     /// Number of ticks.
     pub tick_count: u32,
     /// Cumulative signed volume (buy volume − sell volume) for imbalance bars.
-    pub imbalance: i64,
+    imbalance: i64,
 }
 
 impl BarBuilder {
@@ -347,6 +347,11 @@ impl BarBuilder {
     pub fn update_with_imbalance(&mut self, price: i64, volume: i64, signed_volume: i64) {
         self.update(price, volume);
         self.imbalance += signed_volume;
+    }
+
+    /// Returns the cumulative signed volume (buy − sell).
+    pub fn imbalance(&self) -> i64 {
+        self.imbalance
     }
 
     /// Returns `true` if the bar meets the completion condition.
