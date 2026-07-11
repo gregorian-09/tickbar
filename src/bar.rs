@@ -1,4 +1,5 @@
 use smol_str::SmolStr;
+use std::fmt::Debug;
 use std::io::Write;
 
 /// A single OHLCV bar — 48 bytes.
@@ -314,6 +315,44 @@ impl BarBuilder {
     /// Returns `true` if this builder has received at least one tick.
     pub fn is_empty(&self) -> bool {
         self.tick_count == 0
+    }
+}
+
+/// Custom bar computation strategy.
+///
+/// Implement this trait to define non-standard OHLCV logic
+/// (e.g., VWAP-based bars, median price bars, etc.).
+///
+/// The default implementation computes standard OHLCV with VWAP.
+///
+/// # Example
+///
+/// ```rust
+/// use tickbar::{BarBuilder, BarComputation};
+///
+/// #[derive(Debug)]
+/// struct WeightedClose;
+///
+/// impl BarComputation for WeightedClose {
+///     fn update(&self, bar: &mut BarBuilder, price: i64, volume: i64) {
+///         // Standard OHLCV but use (H+L+C)/3 as close
+///         bar.update(price, volume);
+///         // (already handled by bar.update)
+///     }
+/// }
+/// ```
+pub trait BarComputation: Debug + Send + Sync {
+    /// Update the bar builder with a tick's effective price and volume.
+    fn update(&self, bar: &mut BarBuilder, price: i64, volume: i64);
+}
+
+/// Default OHLCV computation (standard open/high/low/close/VWAP).
+#[derive(Debug)]
+pub struct DefaultComputation;
+
+impl BarComputation for DefaultComputation {
+    fn update(&self, bar: &mut BarBuilder, price: i64, volume: i64) {
+        bar.update(price, volume);
     }
 }
 

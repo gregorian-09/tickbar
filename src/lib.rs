@@ -313,7 +313,7 @@ pub use aggregator::{
     aggregate_parallel,
 };
 pub use alignment::TimeAlignment;
-pub use bar::{Bar, BarBuilder, BarSeries};
+pub use bar::{Bar, BarBuilder, BarComputation, BarSeries};
 pub use classification::{TradeClassifier, TradeDirection};
 pub use filter::{TickFilter, TickFilterError};
 pub use tick::{DuplicatePolicy, MmapTickReader, Tick, TickBuffer, TickType};

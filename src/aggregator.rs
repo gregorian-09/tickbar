@@ -1,5 +1,7 @@
+use std::sync::Arc;
+
 use crate::alignment::TimeAlignment;
-use crate::bar::{Bar, BarBuilder, BarSeries};
+use crate::bar::{Bar, BarBuilder, BarComputation, BarSeries, DefaultComputation};
 use crate::filter::TickFilter;
 use crate::tick::Tick;
 use std::collections::HashMap;
@@ -35,6 +37,7 @@ pub struct BarAggregator {
     last_timestamp: Option<i64>,
     last_price: Option<i64>,
     filter: Option<TickFilter>,
+    computation: Arc<dyn BarComputation>,
 }
 
 impl BarAggregator {
@@ -61,12 +64,19 @@ impl BarAggregator {
             last_timestamp: None,
             last_price: None,
             filter: None,
+            computation: Arc::new(DefaultComputation),
         }
     }
 
     /// Set the tick filter for this aggregator.
     pub fn with_filter(mut self, filter: TickFilter) -> Self {
         self.filter = Some(filter);
+        self
+    }
+
+    /// Set a custom bar computation strategy.
+    pub fn with_computation(mut self, computation: Arc<dyn BarComputation>) -> Self {
+        self.computation = computation;
         self
     }
 
@@ -79,8 +89,8 @@ impl BarAggregator {
                 self.finalize_current_bar();
                 self.advance_to_bar(tick.timestamp_nanos);
             }
-            self.current_bar
-                .update(tick.effective_price(), tick.effective_volume());
+            self.computation
+                .update(&mut self.current_bar, tick.effective_price(), tick.effective_volume());
         }
     }
 
@@ -119,7 +129,7 @@ impl BarAggregator {
                 self.finalize_current_bar();
                 self.advance_to_bar(tick.timestamp_nanos);
             }
-            self.current_bar.update(price, volume);
+            self.computation.update(&mut self.current_bar, price, volume);
         }
         Ok(())
     }
@@ -147,7 +157,7 @@ impl BarAggregator {
                 self.finalize_current_bar();
                 self.advance_to_bar(tick.timestamp_nanos);
             }
-            self.current_bar.update(price, volume);
+            self.computation.update(&mut self.current_bar, price, volume);
         }
         Ok(())
     }
@@ -161,7 +171,7 @@ impl BarAggregator {
                 self.finalize_current_bar();
                 self.advance_to_bar(ts);
             }
-            self.current_bar.update(prices[i], volumes[i]);
+            self.computation.update(&mut self.current_bar, prices[i], volumes[i]);
         }
     }
 
@@ -310,6 +320,7 @@ pub struct TickAggregatorBuilder {
     volume_decimals: u8,
     symbol: String,
     filter: Option<TickFilter>,
+    computation: Option<Arc<dyn BarComputation>>,
 }
 
 impl Default for TickAggregatorBuilder {
@@ -323,6 +334,7 @@ impl Default for TickAggregatorBuilder {
             volume_decimals: 0,
             symbol: String::new(),
             filter: None,
+            computation: None,
         }
     }
 }
@@ -358,6 +370,12 @@ impl TickAggregatorBuilder {
         self
     }
 
+    /// Set a custom bar computation strategy.
+    pub fn with_computation(mut self, computation: Arc<dyn BarComputation>) -> Self {
+        self.computation = Some(computation);
+        self
+    }
+
     /// Build the `TickAggregator`.
     pub fn build(self) -> crate::Result<TickAggregator> {
         let interval_nanos = self
@@ -376,6 +394,9 @@ impl TickAggregatorBuilder {
         );
         if let Some(filter) = self.filter {
             aggregator = aggregator.with_filter(filter);
+        }
+        if let Some(computation) = self.computation {
+            aggregator = aggregator.with_computation(computation);
         }
 
         Ok(TickAggregator {
