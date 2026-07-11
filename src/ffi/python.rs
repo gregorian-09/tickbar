@@ -135,6 +135,8 @@ impl PyBarSeries {
 #[pyclass(name = "TickAggregator")]
 pub struct PyTickAggregator {
     inner: Option<RustTickAggregator>,
+    bars_iter: Vec<[f64; 8]>,
+    bars_idx: usize,
 }
 
 #[pymethods]
@@ -145,7 +147,40 @@ impl PyTickAggregator {
             .interval(std::time::Duration::from_secs(interval_secs))
             .build()
             .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
-        Ok(PyTickAggregator { inner: Some(agg) })
+        Ok(PyTickAggregator {
+            inner: Some(agg),
+            bars_iter: Vec::new(),
+            bars_idx: 0,
+        })
+    }
+
+    fn __iter__(slf: PyRefMut<'_, Self>) -> PyRefMut<'_, Self> {
+        slf
+    }
+
+    fn __next__(&mut self) -> PyResult<Option<[f64; 8]>> {
+        // Drain any newly completed bars
+        if let Some(ref mut agg) = self.inner {
+            for bar in agg.drain_completed() {
+                self.bars_iter.push([
+                    bar.timestamp_nanos as f64,
+                    bar.open as f64,
+                    bar.high as f64,
+                    bar.low as f64,
+                    bar.close as f64,
+                    bar.volume as f64,
+                    bar.tick_count as f64,
+                    bar.vwap as f64,
+                ]);
+            }
+        }
+        if self.bars_idx < self.bars_iter.len() {
+            let bar = self.bars_iter[self.bars_idx];
+            self.bars_idx += 1;
+            Ok(Some(bar))
+        } else {
+            Ok(None)
+        }
     }
 
     fn push_tick(&mut self, tick: &PyTick) -> PyResult<()> {
