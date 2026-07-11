@@ -68,7 +68,8 @@ impl BarAggregator {
                 self.finalize_current_bar();
                 self.advance_to_bar(tick.timestamp_nanos);
             }
-            self.current_bar.update(tick.price, tick.volume);
+            self.current_bar
+                .update(tick.effective_price(), tick.effective_volume());
         }
     }
 
@@ -91,7 +92,8 @@ impl BarAggregator {
                 self.finalize_current_bar();
                 self.advance_to_bar(tick.timestamp_nanos);
             }
-            self.current_bar.update(tick.price, tick.volume);
+            self.current_bar
+                .update(tick.effective_price(), tick.effective_volume());
         }
         Ok(())
     }

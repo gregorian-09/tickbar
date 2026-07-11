@@ -3,17 +3,30 @@ use smol_str::SmolStr;
 use std::fs::File;
 use std::path::Path;
 
+/// Type of market data tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TickType {
+    /// Trade (execution).
+    Trade,
+    /// Quote (bid/ask update).
+    Quote,
+}
+
 /// Packed representation of a single market data tick — 32 bytes.
+///
+/// For trade ticks, `price` is the trade price and `volume` is the
+/// trade volume.  For quote ticks, `price` is the bid price and
+/// `volume` is the ask price (bid/ask sizes are not stored).
 #[repr(C)]
 #[derive(Copy, Clone, Debug)]
 pub struct Tick {
     /// Nanoseconds since epoch (UTC).
     pub timestamp_nanos: i64,
-    /// Price in fixed-point (e.g. x10^8 for 8 decimals).
+    /// Trade price or bid price (see [`tick_type`](Self::tick_type)).
     pub price: i64,
-    /// Volume in fixed-point.
+    /// Trade volume or ask price (see [`tick_type`](Self::tick_type)).
     pub volume: i64,
-    /// Bit flags: trade/quote, bid/ask, exchange ID, etc.
+    /// Bit flags: bit 0 = 0 for trade, 1 for quote.
     pub flags: u64,
 }
 
@@ -29,18 +42,73 @@ impl Tick {
     }
 
     /// Create a `Tick` from quote data.
-    pub fn from_quote(
-        timestamp: i64,
-        _bid: f64,
-        _ask: f64,
-        _bid_size: f64,
-        _ask_size: f64,
-    ) -> Self {
+    ///
+    /// Stores the bid price in [`price`](Self::price) and the ask price
+    /// in [`volume`](Self::volume).  Use [`bid`](Self::bid) and
+    /// [`ask`](Self::ask) for type-safe access.
+    pub fn from_quote(timestamp: i64, bid: f64, ask: f64, _bid_size: f64, _ask_size: f64) -> Self {
         Tick {
             timestamp_nanos: timestamp,
-            price: ((_bid + _ask) / 2.0) as i64,
-            volume: (_bid_size + _ask_size) as i64,
+            price: bid as i64,
+            volume: ask as i64,
             flags: 1,
+        }
+    }
+
+    /// Returns the tick type.
+    pub fn tick_type(&self) -> TickType {
+        if self.flags & 1 == 0 {
+            TickType::Trade
+        } else {
+            TickType::Quote
+        }
+    }
+
+    /// Returns `true` if this is a trade tick.
+    pub fn is_trade(&self) -> bool {
+        self.flags & 1 == 0
+    }
+
+    /// Returns `true` if this is a quote tick.
+    pub fn is_quote(&self) -> bool {
+        self.flags & 1 != 0
+    }
+
+    /// Bid price (valid for quote ticks).
+    pub fn bid(&self) -> i64 {
+        self.price
+    }
+
+    /// Ask price (valid for quote ticks).
+    pub fn ask(&self) -> i64 {
+        self.volume
+    }
+
+    /// Spread (ask - bid), valid for quote ticks.
+    pub fn spread(&self) -> i64 {
+        self.volume - self.price
+    }
+
+    /// Mid price = (bid + ask) / 2, valid for quote ticks.
+    pub fn mid_price(&self) -> i64 {
+        (self.price + self.volume) / 2
+    }
+
+    /// Price to use for bar aggregation (mid price for quotes).
+    pub fn effective_price(&self) -> i64 {
+        if self.is_quote() {
+            self.mid_price()
+        } else {
+            self.price
+        }
+    }
+
+    /// Volume to use for bar aggregation (zero for quotes).
+    pub fn effective_volume(&self) -> i64 {
+        if self.is_quote() {
+            0
+        } else {
+            self.volume
         }
     }
 }
@@ -204,8 +272,34 @@ mod tests {
     fn test_tick_from_quote() {
         let t = Tick::from_quote(1_000_000, 100.0, 101.0, 1000.0, 500.0);
         assert_eq!(t.timestamp_nanos, 1_000_000);
-        assert_eq!(t.price, 100);
+        assert_eq!(t.price, 100); // bid
+        assert_eq!(t.volume, 101); // ask
         assert_eq!(t.flags, 1);
+        assert_eq!(t.bid(), 100);
+        assert_eq!(t.ask(), 101);
+        assert_eq!(t.spread(), 1);
+        assert_eq!(t.mid_price(), 100);
+        assert_eq!(t.effective_price(), 100);
+        assert_eq!(t.effective_volume(), 0);
+        assert!(t.is_quote());
+        assert!(!t.is_trade());
+    }
+
+    #[test]
+    fn test_tick_from_trade_type() {
+        let t = Tick::from_trade(0, 150.5, 1000.0);
+        assert_eq!(t.tick_type(), TickType::Trade);
+        assert!(t.is_trade());
+        assert!(!t.is_quote());
+        assert_eq!(t.effective_price(), 150);
+        assert_eq!(t.effective_volume(), 1000);
+    }
+
+    #[test]
+    fn test_tick_quote_mid_price() {
+        let t = Tick::from_quote(0, 99.5, 100.5, 1000.0, 500.0);
+        // bid=99, ask=100 (truncated from f64)
+        assert_eq!(t.mid_price(), 99);
     }
 
     #[test]

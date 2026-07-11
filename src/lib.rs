@@ -312,7 +312,7 @@ pub use aggregator::{
 };
 pub use alignment::TimeAlignment;
 pub use bar::{Bar, BarBuilder, BarSeries};
-pub use tick::{DuplicatePolicy, MmapTickReader, Tick, TickBuffer};
+pub use tick::{DuplicatePolicy, MmapTickReader, Tick, TickBuffer, TickType};
 
 use thiserror::Error;
 

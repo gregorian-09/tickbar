@@ -21,10 +21,50 @@ impl PyTick {
     }
 
     fn __repr__(&self) -> String {
-        format!(
-            "Tick(ts={}, price={}, volume={})",
-            self.inner.timestamp_nanos, self.inner.price, self.inner.volume
-        )
+        if self.inner.is_quote() {
+            format!(
+                "Tick(ts={}, bid={}, ask={}, spread={})",
+                self.inner.timestamp_nanos,
+                self.inner.bid(),
+                self.inner.ask(),
+                self.inner.spread(),
+            )
+        } else {
+            format!(
+                "Tick(ts={}, price={}, volume={})",
+                self.inner.timestamp_nanos, self.inner.price, self.inner.volume
+            )
+        }
+    }
+
+    /// Returns `True` if this is a trade tick.
+    fn is_trade(&self) -> bool {
+        self.inner.is_trade()
+    }
+
+    /// Returns `True` if this is a quote tick.
+    fn is_quote(&self) -> bool {
+        self.inner.is_quote()
+    }
+
+    /// Bid price (valid for quote ticks).
+    fn bid(&self) -> i64 {
+        self.inner.bid()
+    }
+
+    /// Ask price (valid for quote ticks).
+    fn ask(&self) -> i64 {
+        self.inner.ask()
+    }
+
+    /// Spread = ask - bid (valid for quote ticks).
+    fn spread(&self) -> i64 {
+        self.inner.spread()
+    }
+
+    /// Mid price = (bid + ask) / 2 (valid for quote ticks).
+    fn mid_price(&self) -> i64 {
+        self.inner.mid_price()
     }
 }
 
