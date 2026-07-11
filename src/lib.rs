@@ -125,7 +125,8 @@
 //!
 //! ```rust
 //! use std::collections::HashMap;
-//! use tickbar::{Tick, AggregatorConfig, TimeAlignment, aggregate_parallel};
+//! use std::time::Duration;
+//! use tickbar::{Tick, AggregatorConfig, BarType, TimeAlignment, aggregate_parallel};
 //!
 //! let mut ticks_by_symbol: HashMap<String, Vec<Tick>> = HashMap::new();
 //! ticks_by_symbol.insert(
@@ -141,6 +142,7 @@
 //!
 //! let config = AggregatorConfig {
 //!     interval_nanos: 60_000_000_000,
+//!     bar_type: BarType::Time { interval: Duration::from_secs(60) },
 //!     alignment: TimeAlignment::UTC,
 //!     fill_gaps: false,
 //!     forward_fill: false,
@@ -313,7 +315,7 @@ pub use aggregator::{
     aggregate_parallel,
 };
 pub use alignment::TimeAlignment;
-pub use bar::{Bar, BarBuilder, BarComputation, BarSeries};
+pub use bar::{Bar, BarBuilder, BarComputation, BarSeries, BarType};
 pub use classification::{TradeClassifier, TradeDirection};
 pub use filter::{TickFilter, TickFilterError};
 pub use tick::{DuplicatePolicy, MmapTickReader, Tick, TickBuffer, TickType};

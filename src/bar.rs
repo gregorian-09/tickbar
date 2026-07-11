@@ -1,6 +1,50 @@
 use smol_str::SmolStr;
 use std::fmt::Debug;
 use std::io::Write;
+use std::time::Duration;
+
+/// Strategy for determining when a bar is complete.
+#[derive(Clone, Debug)]
+pub enum BarType {
+    /// Time-based bars with a fixed interval.
+    Time {
+        /// Bar interval.
+        interval: Duration,
+    },
+    /// Volume-based bars (close when cumulative volume reaches threshold).
+    Volume {
+        /// Volume threshold in fixed-point units.
+        threshold: i64,
+    },
+    /// Tick-count-based bars (close after N ticks).
+    TickCount {
+        /// Number of ticks per bar.
+        threshold: u32,
+    },
+    /// Dollar-value-based bars (close when cumulative dollar value reaches threshold).
+    Dollar {
+        /// Dollar value threshold (sum of price × volume).
+        threshold: i64,
+    },
+}
+
+impl Default for BarType {
+    fn default() -> Self {
+        BarType::Time {
+            interval: Duration::from_secs(60),
+        }
+    }
+}
+
+impl BarType {
+    /// Returns the nanosecond interval for time-based bars, or 0 otherwise.
+    pub fn interval_nanos(&self) -> i64 {
+        match self {
+            BarType::Time { interval } => interval.as_nanos() as i64,
+            _ => 0,
+        }
+    }
+}
 
 /// A single OHLCV bar — 48 bytes.
 #[repr(C)]
@@ -245,7 +289,7 @@ impl BarSeries {
 pub struct BarBuilder {
     /// Bar start time.
     pub start_time: i64,
-    /// Bar end time (exclusive).
+    /// Bar end time (exclusive) — used for time-based bars only.
     pub end_time: i64,
     /// First tick price.
     pub open: Option<i64>,
@@ -261,6 +305,8 @@ pub struct BarBuilder {
     pub vwap_numerator: i64,
     /// Number of ticks.
     pub tick_count: u32,
+    /// Cumulative signed volume (buy volume − sell volume) for imbalance bars.
+    pub imbalance: i64,
 }
 
 impl BarBuilder {
@@ -276,6 +322,7 @@ impl BarBuilder {
             volume_sum: 0,
             vwap_numerator: 0,
             tick_count: 0,
+            imbalance: 0,
         }
     }
 
@@ -291,6 +338,25 @@ impl BarBuilder {
         self.volume_sum += volume;
         self.vwap_numerator += price * volume;
         self.tick_count += 1;
+    }
+
+    /// Update with a signed volume for imbalance tracking.
+    ///
+    /// `signed_volume` is positive for buyer-initiated ticks and
+    /// negative for seller-initiated ticks (typically ±volume).
+    pub fn update_with_imbalance(&mut self, price: i64, volume: i64, signed_volume: i64) {
+        self.update(price, volume);
+        self.imbalance += signed_volume;
+    }
+
+    /// Returns `true` if the bar meets the completion condition.
+    pub fn is_complete(&self, bar_type: &BarType) -> bool {
+        match bar_type {
+            BarType::Volume { threshold } => self.volume_sum >= *threshold,
+            BarType::TickCount { threshold } => self.tick_count >= *threshold,
+            BarType::Dollar { threshold } => self.vwap_numerator >= *threshold,
+            BarType::Time { .. } => false, // handled by time window in aggregator
+        }
     }
 
     /// Build the final `Bar`.

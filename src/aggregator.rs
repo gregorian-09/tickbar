@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::alignment::TimeAlignment;
-use crate::bar::{Bar, BarBuilder, BarComputation, BarSeries, DefaultComputation};
+use crate::bar::{Bar, BarBuilder, BarComputation, BarSeries, BarType, DefaultComputation};
 use crate::filter::TickFilter;
 use crate::tick::Tick;
 use std::collections::HashMap;
@@ -10,9 +10,11 @@ use std::time::Duration;
 /// Configuration for batch processing.
 #[derive(Clone)]
 pub struct AggregatorConfig {
-    /// Bar interval in nanoseconds.
+    /// Bar interval in nanoseconds (for time-based bars).
     pub interval_nanos: i64,
-    /// Time alignment strategy.
+    /// Bar type and completion strategy.
+    pub bar_type: BarType,
+    /// Time alignment strategy (for time-based bars).
     pub alignment: TimeAlignment,
     /// Whether to generate empty bars for gaps.
     pub fill_gaps: bool,
@@ -29,6 +31,7 @@ pub struct BarAggregator {
     current_bar: BarBuilder,
     completed_bars: Vec<Bar>,
     pub(crate) interval_nanos: i64,
+    bar_type: BarType,
     _alignment: TimeAlignment,
     _price_scale: u8,
     _volume_scale: u8,
@@ -51,11 +54,57 @@ impl BarAggregator {
         forward_fill: bool,
         first_tick_ts: i64,
     ) -> Self {
-        let aligned_start = alignment.align(first_tick_ts);
+        Self::with_bar_type(
+            BarType::Time {
+                interval: Duration::from_nanos(interval_nanos as u64),
+            },
+            alignment,
+            price_scale,
+            volume_scale,
+            fill_gaps,
+            forward_fill,
+            first_tick_ts,
+        )
+    }
+
+    /// Create a new `BarAggregator` with an explicit bar type.
+    pub fn with_bar_type(
+        bar_type: BarType,
+        alignment: TimeAlignment,
+        price_scale: u8,
+        volume_scale: u8,
+        fill_gaps: bool,
+        forward_fill: bool,
+        first_tick_ts: i64,
+    ) -> Self {
+        let interval_nanos = match &bar_type {
+            BarType::Time { interval } => {
+                let aligned_start = alignment.align(first_tick_ts);
+                let nanos = interval.as_nanos() as i64;
+                let end = aligned_start + nanos;
+                return BarAggregator {
+                    current_bar: BarBuilder::new(aligned_start, end),
+                    completed_bars: Vec::new(),
+                    interval_nanos: nanos,
+                    bar_type,
+                    _alignment: alignment,
+                    _price_scale: price_scale,
+                    _volume_scale: volume_scale,
+                    fill_gaps,
+                    _forward_fill: forward_fill,
+                    last_timestamp: None,
+                    last_price: None,
+                    filter: None,
+                    computation: Arc::new(DefaultComputation),
+                };
+            }
+            _ => 0,
+        };
         BarAggregator {
-            current_bar: BarBuilder::new(aligned_start, aligned_start + interval_nanos),
+            current_bar: BarBuilder::new(first_tick_ts, first_tick_ts + interval_nanos),
             completed_bars: Vec::new(),
             interval_nanos,
+            bar_type,
             _alignment: alignment,
             _price_scale: price_scale,
             _volume_scale: volume_scale,
@@ -85,12 +134,10 @@ impl BarAggregator {
     /// Caller guarantees ticks are monotonically increasing by timestamp.
     pub fn ingest_ticks_unchecked(&mut self, ticks: &[Tick]) {
         for tick in ticks {
-            if tick.timestamp_nanos >= self.current_bar.end_time {
-                self.finalize_current_bar();
-                self.advance_to_bar(tick.timestamp_nanos);
-            }
+            self.check_time_completion(tick.timestamp_nanos);
             self.computation
                 .update(&mut self.current_bar, tick.effective_price(), tick.effective_volume());
+            self.check_cumulative_completion();
         }
     }
 
@@ -117,7 +164,6 @@ impl BarAggregator {
                 if filter.reject {
                     return Err(crate::Error::TickFiltered(e));
                 }
-                // skip silently, but keep timestamp for ordering
                 continue;
             }
 
@@ -125,11 +171,9 @@ impl BarAggregator {
             let volume = tick.effective_volume();
             self.last_price = Some(price);
 
-            if tick.timestamp_nanos >= self.current_bar.end_time {
-                self.finalize_current_bar();
-                self.advance_to_bar(tick.timestamp_nanos);
-            }
+            self.check_time_completion(tick.timestamp_nanos);
             self.computation.update(&mut self.current_bar, price, volume);
+            self.check_cumulative_completion();
         }
         Ok(())
     }
@@ -153,11 +197,9 @@ impl BarAggregator {
             let volume = tick.effective_volume();
             self.last_price = Some(price);
 
-            if tick.timestamp_nanos >= self.current_bar.end_time {
-                self.finalize_current_bar();
-                self.advance_to_bar(tick.timestamp_nanos);
-            }
+            self.check_time_completion(tick.timestamp_nanos);
             self.computation.update(&mut self.current_bar, price, volume);
+            self.check_cumulative_completion();
         }
         Ok(())
     }
@@ -167,20 +209,64 @@ impl BarAggregator {
         let n = timestamps.len().min(prices.len()).min(volumes.len());
         for i in 0..n {
             let ts = timestamps[i];
-            if ts >= self.current_bar.end_time {
-                self.finalize_current_bar();
-                self.advance_to_bar(ts);
-            }
+            self.check_time_completion(ts);
             self.computation.update(&mut self.current_bar, prices[i], volumes[i]);
+            self.check_cumulative_completion();
         }
     }
 
-    fn advance_to_bar(&mut self, ts: i64) {
-        while ts >= self.current_bar.end_time {
-            if self.current_bar.is_empty() && self.fill_gaps {
-                self.emit_empty_bar();
+    /// Check time-based bar completion (before tick update).
+    fn check_time_completion(&mut self, ts: i64) {
+        if let BarType::Time { .. } = &self.bar_type
+            && ts >= self.current_bar.end_time
+        {
+            self.finalize_current_bar();
+            self.start_new_bar(ts);
+        }
+    }
+
+    /// Check non-time bar completion (after tick update).
+    fn check_cumulative_completion(&mut self) {
+        if !matches!(&self.bar_type, BarType::Time { .. })
+            && self.current_bar.is_complete(&self.bar_type)
+        {
+            self.finalize_current_bar();
+            self.start_new_bar(self.current_bar.start_time);
+        }
+    }
+
+    fn start_new_bar(&mut self, ts: i64) {
+        match &self.bar_type {
+            BarType::Time { interval } => {
+                let nanos = interval.as_nanos() as i64;
+                // Advance past the just-finalized bar
+                let mut bar_start = self.current_bar.end_time;
+                let mut bar_end = bar_start + nanos;
+
+                // Emit empty bars for any gaps between the last bar and ts
+                while ts >= bar_end {
+                    if self.fill_gaps {
+                        let close = self.completed_bars.last().map(|b| b.close).unwrap_or(0);
+                        self.completed_bars.push(Bar {
+                            timestamp_nanos: bar_start,
+                            open: close,
+                            high: close,
+                            low: close,
+                            close,
+                            volume: 0,
+                            tick_count: 0,
+                            vwap: close,
+                        });
+                    }
+                    bar_start = bar_end;
+                    bar_end = bar_start + nanos;
+                }
+                self.current_bar = BarBuilder::new(bar_start, bar_end);
             }
-            self.advance_bar_window();
+            _ => {
+                // Non-time bars: start a new bar at the current tick's timestamp
+                self.current_bar = BarBuilder::new(ts, ts);
+            }
         }
     }
 
@@ -189,27 +275,6 @@ impl BarAggregator {
             let bar = self.current_bar.build();
             self.completed_bars.push(bar);
         }
-    }
-
-    fn advance_bar_window(&mut self) {
-        let next_start = self.current_bar.end_time;
-        let next_end = next_start + self.interval_nanos;
-        self.current_bar = BarBuilder::new(next_start, next_end);
-    }
-
-    fn emit_empty_bar(&mut self) {
-        let close = self.completed_bars.last().map(|b| b.close).unwrap_or(0);
-        let bar = Bar {
-            timestamp_nanos: self.current_bar.start_time,
-            open: close,
-            high: close,
-            low: close,
-            close,
-            volume: 0,
-            tick_count: 0,
-            vwap: close,
-        };
-        self.completed_bars.push(bar);
     }
 
     /// Drain all completed bars.
@@ -225,7 +290,8 @@ impl BarAggregator {
     /// Finalize and return a `BarSeries` containing all bars
     /// including the in-progress (current) bar.
     pub fn finalize(self) -> BarSeries {
-        let mut series = BarSeries::new("", self.interval_nanos);
+        let nanos = self.interval_nanos;
+        let mut series = BarSeries::new("", nanos);
         for bar in self.completed_bars {
             series.push(bar);
         }
@@ -286,8 +352,8 @@ impl TickAggregator {
         symbol: &str,
     ) -> crate::Result<BarSeries> {
         let first_ts = ticks.first().map_or(0, |t| t.timestamp_nanos);
-        let mut agg = BarAggregator::new(
-            config.interval_nanos,
+        let mut agg = BarAggregator::with_bar_type(
+            config.bar_type.clone(),
             config.alignment,
             config.price_decimals,
             config.volume_decimals,
@@ -313,6 +379,7 @@ impl TickAggregator {
 /// Builder for `TickAggregator`.
 pub struct TickAggregatorBuilder {
     interval: Option<Duration>,
+    bar_type: Option<BarType>,
     alignment: TimeAlignment,
     fill_gaps: bool,
     forward_fill: bool,
@@ -327,6 +394,7 @@ impl Default for TickAggregatorBuilder {
     fn default() -> Self {
         TickAggregatorBuilder {
             interval: None,
+            bar_type: None,
             alignment: TimeAlignment::UTC,
             fill_gaps: false,
             forward_fill: false,
@@ -340,9 +408,18 @@ impl Default for TickAggregatorBuilder {
 }
 
 impl TickAggregatorBuilder {
-    /// Set the bar interval.
+    /// Set the bar interval (time-based bars).
     pub fn interval(mut self, interval: Duration) -> Self {
         self.interval = Some(interval);
+        self
+    }
+
+    /// Set the bar type and completion strategy.
+    ///
+    /// Overrides any interval set via [`interval`](Self::interval).
+    /// Defaults to `BarType::Time { interval: 60s }`.
+    pub fn bar_type(mut self, bar_type: BarType) -> Self {
+        self.bar_type = Some(bar_type);
         self
     }
 
@@ -378,13 +455,14 @@ impl TickAggregatorBuilder {
 
     /// Build the `TickAggregator`.
     pub fn build(self) -> crate::Result<TickAggregator> {
-        let interval_nanos = self
-            .interval
-            .ok_or_else(|| crate::Error::InvalidConfiguration("interval is required".into()))?
-            .as_nanos() as i64;
+        let bar_type = self.bar_type.or_else(|| {
+            self.interval.map(|interval| BarType::Time { interval })
+        }).ok_or_else(|| crate::Error::InvalidConfiguration(
+            "interval or bar_type is required".into(),
+        ))?;
 
-        let mut aggregator = BarAggregator::new(
-            interval_nanos,
+        let mut aggregator = BarAggregator::with_bar_type(
+            bar_type,
             self.alignment,
             self.price_decimals,
             self.volume_decimals,
@@ -567,6 +645,7 @@ mod tests {
         }];
         let config = AggregatorConfig {
             interval_nanos: 60_000_000_000,
+            bar_type: BarType::Time { interval: Duration::from_secs(60) },
             alignment: TimeAlignment::UTC,
             fill_gaps: false,
             forward_fill: false,
@@ -601,6 +680,7 @@ mod tests {
         );
         let config = AggregatorConfig {
             interval_nanos: 60_000_000_000,
+            bar_type: BarType::Time { interval: Duration::from_secs(60) },
             alignment: TimeAlignment::UTC,
             fill_gaps: false,
             forward_fill: false,
@@ -627,5 +707,69 @@ mod tests {
     fn test_builder_missing_interval() {
         let result = TickAggregator::builder().build();
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_volume_bars() {
+        let ticks = vec![
+            Tick { timestamp_nanos: 0, price: 100, volume: 1000, flags: 0 },
+            Tick { timestamp_nanos: 1, price: 110, volume: 2000, flags: 0 },
+            Tick { timestamp_nanos: 2, price: 105, volume: 1500, flags: 0 },
+        ];
+        // threshold = 2500 → first bar after ticks 0+1 (3000 >= 2500)
+        let mut agg = BarAggregator::with_bar_type(
+            BarType::Volume { threshold: 2500 },
+            TimeAlignment::UTC, 8, 0, false, false, 0,
+        );
+        agg.ingest_ticks(&ticks).unwrap();
+        let bars = agg.finalize();
+        assert_eq!(bars.as_slice().len(), 2);
+        // First bar: ticks 0+1 (volume 3000)
+        assert_eq!(bars.as_slice()[0].open, 100);
+        assert_eq!(bars.as_slice()[0].close, 110);
+        assert_eq!(bars.as_slice()[0].volume, 3000);
+        // Second bar (in-progress, finalized): tick 2 (volume 1500)
+        assert_eq!(bars.as_slice()[1].open, 105);
+        assert_eq!(bars.as_slice()[1].volume, 1500);
+    }
+
+    #[test]
+    fn test_tick_bars() {
+        let ticks = vec![
+            Tick { timestamp_nanos: 0, price: 100, volume: 1000, flags: 0 },
+            Tick { timestamp_nanos: 1, price: 101, volume: 500, flags: 0 },
+            Tick { timestamp_nanos: 2, price: 102, volume: 700, flags: 0 },
+            Tick { timestamp_nanos: 3, price: 103, volume: 900, flags: 0 },
+        ];
+        // threshold = 3 ticks per bar
+        let mut agg = BarAggregator::with_bar_type(
+            BarType::TickCount { threshold: 3 },
+            TimeAlignment::UTC, 8, 0, false, false, 0,
+        );
+        agg.ingest_ticks(&ticks).unwrap();
+        let bars = agg.finalize();
+        assert_eq!(bars.as_slice().len(), 2);
+        // First bar: 3 ticks
+        assert_eq!(bars.as_slice()[0].tick_count, 3);
+        assert_eq!(bars.as_slice()[0].close, 102);
+        // Second bar: 1 tick (in-progress)
+        assert_eq!(bars.as_slice()[1].tick_count, 1);
+    }
+
+    #[test]
+    fn test_dollar_bars() {
+        let ticks = vec![
+            Tick { timestamp_nanos: 0, price: 100, volume: 1000, flags: 0 }, // $100K
+            Tick { timestamp_nanos: 1, price: 110, volume: 500, flags: 0 },  // $55K → $155K
+        ];
+        // threshold = $120K → first bar completes after both ticks (155K >= 120K)
+        let mut agg = BarAggregator::with_bar_type(
+            BarType::Dollar { threshold: 120_000 },
+            TimeAlignment::UTC, 8, 0, false, false, 0,
+        );
+        agg.ingest_ticks(&ticks).unwrap();
+        assert_eq!(agg.completed_bars.len(), 1);
+        assert_eq!(agg.completed_bars[0].tick_count, 2);
+        assert_eq!(agg.completed_bars[0].vwap, (100 * 1000 + 110 * 500) / 1500);
     }
 }
