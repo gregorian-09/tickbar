@@ -243,6 +243,22 @@ impl PyTickAggregator {
         Ok(())
     }
 
+    /// Returns the in-progress bar as a list [ts, o, h, l, c, v, tc, vwap], or None.
+    fn current_bar(&self) -> Option<[f64; 8]> {
+        self.inner.as_ref().and_then(|agg| agg.current_bar()).map(|b| {
+            [
+                b.timestamp_nanos as f64,
+                b.open as f64,
+                b.high as f64,
+                b.low as f64,
+                b.close as f64,
+                b.volume as f64,
+                b.tick_count as f64,
+                b.vwap as f64,
+            ]
+        })
+    }
+
     /// Finalize aggregation and return the bar series.
     fn finalize(&mut self) -> PyResult<PyBarSeries> {
         let agg = self.inner.take().ok_or_else(|| {

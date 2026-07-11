@@ -339,6 +339,15 @@ impl BarAggregator {
         &self.completed_bars
     }
 
+    /// Build and return the in-progress (current) bar, if it has ticks.
+    pub fn current_bar(&self) -> Option<Bar> {
+        if self.current_bar.is_empty() {
+            None
+        } else {
+            Some(self.current_bar.build())
+        }
+    }
+
     /// Finalize and return a `BarSeries` containing all bars
     /// including the in-progress (current) bar.
     pub fn finalize(self) -> BarSeries {
@@ -384,6 +393,12 @@ impl TickAggregator {
     /// Peek at completed bars.
     pub fn peek_completed(&self) -> &[Bar] {
         self.aggregator.peek_completed()
+    }
+
+    /// Returns the in-progress (current) bar, if the aggregator has
+    /// received at least one tick.
+    pub fn current_bar(&self) -> Option<Bar> {
+        self.aggregator.current_bar()
     }
 
     /// Finalize and return all bars as a `BarSeries`.
