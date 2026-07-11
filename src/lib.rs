@@ -297,6 +297,7 @@ mod adjustments;
 mod aggregator;
 mod alignment;
 mod bar;
+mod classification;
 mod tick;
 
 #[cfg(feature = "python")]
@@ -312,6 +313,7 @@ pub use aggregator::{
 };
 pub use alignment::TimeAlignment;
 pub use bar::{Bar, BarBuilder, BarSeries};
+pub use classification::{TradeClassifier, TradeDirection};
 pub use tick::{DuplicatePolicy, MmapTickReader, Tick, TickBuffer, TickType};
 
 use thiserror::Error;
