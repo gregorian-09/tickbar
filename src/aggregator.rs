@@ -81,8 +81,8 @@ impl BarAggregator {
     ) -> Self {
         let interval_nanos = match &bar_type {
             BarType::Time { interval } => {
-                let aligned_start = alignment.align(first_tick_ts);
                 let nanos = interval.as_nanos() as i64;
+                let aligned_start = alignment.align_to_interval(first_tick_ts, nanos);
                 let end = aligned_start + nanos;
                 return BarAggregator {
                     current_bar: BarBuilder::new(aligned_start, end),
