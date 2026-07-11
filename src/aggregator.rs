@@ -1,5 +1,6 @@
 use crate::alignment::TimeAlignment;
 use crate::bar::{Bar, BarBuilder, BarSeries};
+use crate::filter::TickFilter;
 use crate::tick::Tick;
 use std::collections::HashMap;
 use std::time::Duration;
@@ -32,6 +33,8 @@ pub struct BarAggregator {
     fill_gaps: bool,
     _forward_fill: bool,
     last_timestamp: Option<i64>,
+    last_price: Option<i64>,
+    filter: Option<TickFilter>,
 }
 
 impl BarAggregator {
@@ -56,7 +59,15 @@ impl BarAggregator {
             fill_gaps,
             _forward_fill: forward_fill,
             last_timestamp: None,
+            last_price: None,
+            filter: None,
         }
+    }
+
+    /// Set the tick filter for this aggregator.
+    pub fn with_filter(mut self, filter: TickFilter) -> Self {
+        self.filter = Some(filter);
+        self
     }
 
     /// Ingest a pre-sorted slice of ticks, skipping ordering validation.
@@ -76,6 +87,8 @@ impl BarAggregator {
     /// Ingest a slice of ticks with ordering validation.
     ///
     /// Returns `OutOfOrderTick` if a tick arrives out of sequence.
+    /// Returns `TickFiltered` if the tick fails the configured filter
+    /// and the filter is set to reject.
     pub fn ingest_ticks(&mut self, ticks: &[Tick]) -> Result<(), crate::Error> {
         for tick in ticks {
             if let Some(last) = self.last_timestamp
@@ -88,12 +101,53 @@ impl BarAggregator {
             }
             self.last_timestamp = Some(tick.timestamp_nanos);
 
+            if let Some(ref filter) = self.filter
+                && let Err(e) = filter.check(tick, self.last_price)
+            {
+                if filter.reject {
+                    return Err(crate::Error::TickFiltered(e));
+                }
+                // skip silently, but keep timestamp for ordering
+                continue;
+            }
+
+            let price = tick.effective_price();
+            let volume = tick.effective_volume();
+            self.last_price = Some(price);
+
             if tick.timestamp_nanos >= self.current_bar.end_time {
                 self.finalize_current_bar();
                 self.advance_to_bar(tick.timestamp_nanos);
             }
-            self.current_bar
-                .update(tick.effective_price(), tick.effective_volume());
+            self.current_bar.update(price, volume);
+        }
+        Ok(())
+    }
+
+    /// Ingest a pre-sorted slice of ticks, skipping ordering validation,
+    /// but still applying any configured tick filter.
+    ///
+    /// Caller guarantees ticks are monotonically increasing by timestamp.
+    pub fn ingest_ticks_filtered(&mut self, ticks: &[Tick]) -> Result<(), crate::Error> {
+        for tick in ticks {
+            if let Some(ref filter) = self.filter
+                && let Err(e) = filter.check(tick, self.last_price)
+            {
+                if filter.reject {
+                    return Err(crate::Error::TickFiltered(e));
+                }
+                continue;
+            }
+
+            let price = tick.effective_price();
+            let volume = tick.effective_volume();
+            self.last_price = Some(price);
+
+            if tick.timestamp_nanos >= self.current_bar.end_time {
+                self.finalize_current_bar();
+                self.advance_to_bar(tick.timestamp_nanos);
+            }
+            self.current_bar.update(price, volume);
         }
         Ok(())
     }
@@ -255,6 +309,7 @@ pub struct TickAggregatorBuilder {
     price_decimals: u8,
     volume_decimals: u8,
     symbol: String,
+    filter: Option<TickFilter>,
 }
 
 impl Default for TickAggregatorBuilder {
@@ -267,6 +322,7 @@ impl Default for TickAggregatorBuilder {
             price_decimals: 8,
             volume_decimals: 0,
             symbol: String::new(),
+            filter: None,
         }
     }
 }
@@ -296,6 +352,12 @@ impl TickAggregatorBuilder {
         self
     }
 
+    /// Set a tick filter for outlier detection and rejection.
+    pub fn with_filter(mut self, filter: TickFilter) -> Self {
+        self.filter = Some(filter);
+        self
+    }
+
     /// Build the `TickAggregator`.
     pub fn build(self) -> crate::Result<TickAggregator> {
         let interval_nanos = self
@@ -303,7 +365,7 @@ impl TickAggregatorBuilder {
             .ok_or_else(|| crate::Error::InvalidConfiguration("interval is required".into()))?
             .as_nanos() as i64;
 
-        let aggregator = BarAggregator::new(
+        let mut aggregator = BarAggregator::new(
             interval_nanos,
             self.alignment,
             self.price_decimals,
@@ -312,6 +374,9 @@ impl TickAggregatorBuilder {
             self.forward_fill,
             0,
         );
+        if let Some(filter) = self.filter {
+            aggregator = aggregator.with_filter(filter);
+        }
 
         Ok(TickAggregator {
             aggregator,

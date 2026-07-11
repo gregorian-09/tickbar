@@ -298,6 +298,7 @@ mod aggregator;
 mod alignment;
 mod bar;
 mod classification;
+mod filter;
 mod tick;
 
 #[cfg(feature = "python")]
@@ -314,6 +315,7 @@ pub use aggregator::{
 pub use alignment::TimeAlignment;
 pub use bar::{Bar, BarBuilder, BarSeries};
 pub use classification::{TradeClassifier, TradeDirection};
+pub use filter::{TickFilter, TickFilterError};
 pub use tick::{DuplicatePolicy, MmapTickReader, Tick, TickBuffer, TickType};
 
 use thiserror::Error;
@@ -332,6 +334,9 @@ pub enum Error {
     /// The provided configuration is invalid.
     #[error("invalid configuration: {0}")]
     InvalidConfiguration(String),
+    /// A tick was rejected by a validation filter.
+    #[error("tick filtered: {0}")]
+    TickFiltered(#[from] TickFilterError),
 }
 
 /// Alias for `Result<T, tickbar::Error>`.
