@@ -94,11 +94,7 @@ The timestamp is the bar start timestamp. Time bars use `[start, end)` windows.
 Volume, tick-count, and dollar bars use the timestamp of the active builder as
 their bar timestamp.
 
-VWAP is computed as:
-
-```text
-sum(price * volume) / sum(volume)
-```
+VWAP is computed as `sum(price * volume) / sum(volume)`.
 
 When volume is zero, `BarBuilder::build` uses the close price as the VWAP. Quote
 ticks therefore do not create volume but can still move OHLC values through

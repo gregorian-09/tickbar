@@ -82,11 +82,8 @@ After `finalize`, further ingestion raises `ValueError`.
 
 ## Bar Records
 
-Python bars are represented as lists/arrays in this order:
-
-```text
-[timestamp_nanos, open, high, low, close, volume, tick_count, vwap]
-```
+Python bars are represented as lists/arrays in this order: `timestamp_nanos`,
+`open`, `high`, `low`, `close`, `volume`, `tick_count`, `vwap`.
 
 `current_bar()` returns one record or `None`. `BarSeries.to_records()` returns a
 list of records.

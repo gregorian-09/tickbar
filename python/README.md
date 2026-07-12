@@ -250,11 +250,8 @@ Use one classifier per symbol/session or call `reset()` between streams.
 
 ### Bar record contract
 
-Python bar records always use this field order:
-
-```text
-[timestamp_nanos, open, high, low, close, volume, tick_count, vwap]
-```
+Python bar records always use this field order: `timestamp_nanos`, `open`,
+`high`, `low`, `close`, `volume`, `tick_count`, `vwap`.
 
 `TickAggregator.current_bar()` returns one record or `None`. Iterating over a
 `TickAggregator` drains completed bars without finalizing the active partial

@@ -25,12 +25,12 @@ dataframe preparation has already guaranteed the invariants.
 
 Packed tick files should contain repeated 32-byte records:
 
-```text
-offset + 0   i64 timestamp_nanos
-offset + 8   i64 price
-offset + 16  i64 volume
-offset + 24  u64 flags
-```
+| Offset | Type | Field |
+| ---: | --- | --- |
+| 0 | `i64` | `timestamp_nanos` |
+| 8 | `i64` | `price` |
+| 16 | `i64` | `volume` |
+| 24 | `u64` | `flags` |
 
 Operational recommendations:
 

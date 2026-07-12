@@ -54,8 +54,7 @@ Start here:
   replay, mmap files, validation, performance paths, and release checks.
 
 The README is intentionally complete enough for crates.io and PyPI users. The
-handbook is the exhaustive reference, following the same style as the
-Orderflow `of_core` documentation: public API inventory, contracts, examples,
+handbook is the exhaustive reference for public API contracts, examples,
 operational notes, and integration boundaries.
 
 ---
@@ -208,44 +207,16 @@ print(direction)  # TradeDirection.Buy
 
 tickbar processes market data through five stages:
 
-```
-                      ┌─────────────────────┐
-  Raw ticks ─────────▶│    Tick ingestion    │
-  (trade/quote)       │ TickBuffer / Mmap    │
-                      └──────────┬──────────┘
-                                 │
-                                 ▼
-                      ┌─────────────────────┐
-                      │   Pre-processing     │
-                      │ • TickFilter         │
-                      │ • TradeClassifier    │
-                      │ • TradingCalendar    │
-                      └──────────┬──────────┘
-                                 │
-                                 ▼
-                      ┌─────────────────────┐
-                      │  Bar aggregation     │
-                      │ • Time/Volume/Tick/$  │
-                      │ • Gap filling        │
-                      │ • VWAP tracking      │
-                      │ • Custom computation │
-                      └──────────┬──────────┘
-                                 │
-                                 ▼
-                      ┌─────────────────────┐
-                      │       Output         │
-                      │ • BarSeries          │
-                      │ • CSV / Arrow /      │
-                      │   Polars export      │
-                      │ • Resampling         │
-                      └──────────┬──────────┘
-                                 │
-                                 ▼
-                      ┌─────────────────────┐
-                      │  Adjustments         │
-                      │ • Stock splits       │
-                      │ • Dividends          │
-                      └─────────────────────┘
+```mermaid
+flowchart TD
+    raw["Raw ticks<br/>trade and quote events"]
+    ingest["Tick ingestion<br/>Tick, TickBuffer, MmapTickReader"]
+    preprocess["Pre-processing<br/>TickFilter, TradeClassifier, TradingCalendar"]
+    aggregate["Bar aggregation<br/>Time, volume, tick-count, dollar bars<br/>Gap filling, VWAP, custom computation"]
+    output["Output<br/>BarSeries, CSV, Arrow, Polars, resample"]
+    adjust["Adjustments<br/>Splits and dividends"]
+
+    raw --> ingest --> preprocess --> aggregate --> output --> adjust
 ```
 
 ### Tick data model

@@ -13,26 +13,16 @@
 //!
 //! tickbar processes market data through five stages:
 //!
-//! ```text
-//!      ┌─────────────────────┐
-//!      │    Tick ingestion    │  Tick / TickBuffer / MmapTickReader
-//!      └──────────┬──────────┘
-//!                 ▼
-//!      ┌─────────────────────┐
-//!      │   Pre-processing     │  TickFilter / TradeClassifier / TradingCalendar
-//!      └──────────┬──────────┘
-//!                 ▼
-//!      ┌─────────────────────┐
-//!      │  Bar aggregation     │  TickAggregator / BarAggregator / BarComputation
-//!      └──────────┬──────────┘
-//!                 ▼
-//!      ┌─────────────────────┐
-//!      │       Output         │  BarSeries (CSV / Arrow / Polars / resample)
-//!      └──────────┬──────────┘
-//!                 ▼
-//!      ┌─────────────────────┐
-//!      │  Adjustments         │  Split / dividend backward adjustment
-//!      └─────────────────────┘
+//! ```mermaid
+//! flowchart TD
+//!     raw["Raw ticks<br/>trade and quote events"]
+//!     ingest["Tick ingestion<br/>Tick, TickBuffer, MmapTickReader"]
+//!     preprocess["Pre-processing<br/>TickFilter, TradeClassifier, TradingCalendar"]
+//!     aggregate["Bar aggregation<br/>TickAggregator, BarAggregator, BarComputation"]
+//!     output["Output<br/>BarSeries, CSV, Arrow, Polars, resample"]
+//!     adjust["Adjustments<br/>split and dividend backward adjustment"]
+//!
+//!     raw --> ingest --> preprocess --> aggregate --> output --> adjust
 //! ```
 //!
 //! # Install
@@ -53,8 +43,8 @@
 //!
 //! # Long-form documentation
 //!
-//! The crate README is the package overview. The repository also includes an
-//! Orderflow-style handbook:
+//! The crate README is the package overview. The repository also includes a
+//! long-form handbook:
 //!
 //! - `docs/handbook/01-core-model.md` — tick layout, fixed-point values,
 //!   bar semantics, filtering, sessions, and adjustments.
