@@ -513,21 +513,6 @@ See [Orderflow Integration](./docs/handbook/04-orderflow-integration.md) for
 the full mapping from `TradePrint` and top-of-book data into `Tick`, and from
 `Bar` into Orderflow-facing completed bar snapshots.
 
----
-
-## Quality guarantees
-
-- **73 tests** (46 unit + 9 integration + 18 doc) pass on every commit
-- **Zero clippy warnings** across all feature combinations
-- **100% docs coverage** (`#![deny(missing_docs)]`)
-- **Rust edition**: 2024
-
----
-
-## License
-
-MIT
-
 [crates-badge]: https://img.shields.io/crates/v/tickbar.svg
 [crates-url]: https://crates.io/crates/tickbar
 [pypi-badge]: https://img.shields.io/pypi/v/tickbar.svg?refresh=1
