@@ -44,6 +44,23 @@ for record in bars.to_records():
 
 ## API reference
 
+The complete binding reference lives in
+[`docs/handbook/03-python-binding-reference.md`](../docs/handbook/03-python-binding-reference.md).
+This README is API-complete enough for PyPI users and mirrors the Rust crate
+model closely.
+
+Public Python classes:
+
+| Class | Purpose |
+|-------|---------|
+| `Tick` | Trade or quote tick |
+| `TickAggregator` | Streaming bar aggregator |
+| `BarSeries` | Finalized bar container |
+| `TickFilter` | Validation thresholds |
+| `TradingCalendar` | Session range filter |
+| `TradeClassifier` | Lee-Ready classifier |
+| `TradeDirection` | `Buy`, `Sell`, `Neutral` |
+
 ### `Tick`
 
 Represents a single market data tick.
@@ -54,6 +71,13 @@ from tickbar import Tick
 # timestamp (int, nanoseconds), price (float), volume (float)
 tick = Tick(0, 100.0, 1000.0)
 repr(tick)  # "Tick(ts=0, price=100.0, volume=1000.0)"
+
+quote = Tick.from_quote(1, 99.0, 101.0)
+quote.is_quote()    # True
+quote.bid()         # 99
+quote.ask()         # 101
+quote.spread()      # 2
+quote.mid_price()   # 100
 ```
 
 ### `BarSeries`
@@ -110,14 +134,14 @@ bars = agg.finalize()
 ### Gap filling
 
 Enable gap filling to produce empty bars for periods with no activity.
-Each gap-filled bar carries the previous bar's close price as open/high/low/close
-and zero volume:
+Each gap-filled bar carries the previous bar's close price as open/high/low,
+close, and VWAP with zero volume:
 
 ```python
 from tickbar import TickAggregator, Tick
 
-# Gap filling is configured via TickAggregator.builder()
-# (requires building from Rust with fill_gaps=True)
+# Python exposes the high-throughput runtime constructors.
+# Rust exposes the full builder surface for fill_gaps configuration.
 ```
 
 ### Error handling
@@ -134,6 +158,9 @@ agg.push_tick(Tick(50, 99.0, 500.0))      # ts=50 — ValueError!
 The zero-copy methods (`push_from_buffer`, `push_from_numpy`, `push_from_bytes`)
 skip ordering validation for maximum throughput. Ensure your data is pre-sorted
 by timestamp before using them.
+
+After `finalize()`, the native aggregator is consumed. Any later ingestion call
+raises `ValueError("aggregator already finalized")`.
 
 ### Fixed-point scale
 
@@ -184,6 +211,68 @@ bars = agg.finalize()
 | `push_ticks` | mixed | ~0.9M | Batch of Tick objects |
 | `push_tick` | N/A | ~0.8M | Streaming one tick at a time |
 
+### Filtering and calendars
+
+```python
+from tickbar import TickAggregator, TickFilter, TradingCalendar
+
+agg = TickAggregator(interval_secs=60)
+
+flt = TickFilter()
+flt.min_price = 1
+flt.max_price = 10_000_000
+flt.max_volume = 250_000
+flt.max_price_change = 50_000
+flt.reject = True
+agg.set_filter(flt)
+
+cal = TradingCalendar([
+    (52_200_000_000_000, 75_600_000_000_000),
+])
+agg.set_calendar(cal)
+```
+
+Calendar sessions are explicit nanosecond ranges. The binding does not compute
+exchange holidays or daylight-saving transitions.
+
+### Trade classification
+
+```python
+from tickbar import Tick, TradeClassifier, TradeDirection
+
+classifier = TradeClassifier()
+classifier.update_quote(Tick.from_quote(0, 99.0, 101.0))
+direction = classifier.classify_trade(Tick(1, 101.0, 10.0))
+assert direction == TradeDirection.Buy
+```
+
+Use one classifier per symbol/session or call `reset()` between streams.
+
+### Bar record contract
+
+Python bar records always use this field order:
+
+```text
+[timestamp_nanos, open, high, low, close, volume, tick_count, vwap]
+```
+
+`TickAggregator.current_bar()` returns one record or `None`. Iterating over a
+`TickAggregator` drains completed bars without finalizing the active partial
+bar. `BarSeries.to_records()` returns all finalized bars.
+
+### Arrow IPC export
+
+When the native extension is built with the `arrow-export` feature,
+`BarSeries.to_arrow_bytes()` returns Arrow IPC stream bytes:
+
+```python
+import io
+import pyarrow.ipc as ipc
+
+payload = bars.to_arrow_bytes()
+table = ipc.open_stream(io.BytesIO(payload)).read_all()
+```
+
 ## Performance
 
 | Path | Throughput | vs pandas |
@@ -193,6 +282,20 @@ bars = agg.finalize()
 
 Benchmarked on 70K ticks from 9 S&P tickers via yfinance, aggregated
 to 1-minute bars. Hardware: Linux x86_64, CPython 3.12.
+
+## Operational contracts
+
+- Use integer nanosecond timestamps.
+- Convert prices and volumes to a consistent fixed-point `int64` scale before
+  ingestion.
+- Sort by timestamp before using zero-copy methods.
+- Keep numpy/buffer objects alive for the duration of ingestion calls.
+- Use `Tick` object ingestion for safety and ergonomics, not maximum throughput.
+- Use array or bytes ingestion for replay and research-scale workloads.
+- Treat quote ticks as midpoint price updates with zero effective volume.
+
+For production/replay guidance, see
+[`docs/handbook/05-operational-guide.md`](../docs/handbook/05-operational-guide.md).
 
 ## Real-world workflows
 

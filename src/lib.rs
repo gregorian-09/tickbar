@@ -51,6 +51,22 @@
 //! tickbar = { version = "0.2", features = ["polars-export"] } # + Polars DataFrame
 //! ```
 //!
+//! # Long-form documentation
+//!
+//! The crate README is the package overview. The repository also includes an
+//! Orderflow-style handbook:
+//!
+//! - `docs/handbook/01-core-model.md` — tick layout, fixed-point values,
+//!   bar semantics, filtering, sessions, and adjustments.
+//! - `docs/handbook/02-rust-api-reference.md` — public Rust APIs,
+//!   feature gates, ingestion contracts, and error behavior.
+//! - `docs/handbook/03-python-binding-reference.md` — Python classes,
+//!   zero-copy paths, lifecycle rules, and exceptions.
+//! - `docs/handbook/04-orderflow-integration.md` — intended `of_core`
+//!   integration boundary.
+//! - `docs/handbook/05-operational-guide.md` — replay, mmap, validation,
+//!   performance, and release checks.
+//!
 //! # Core concepts
 //!
 //! ## Tick data model
@@ -339,7 +355,7 @@
 //! # Gap filling
 //!
 //! Enable gap filling to produce empty bars for inactive periods.
-//! Optionally forward-fill the last close price into empty bars:
+//! Generated gap bars carry the previous close through OHLC/VWAP:
 //!
 //! ```rust
 //! use tickbar::{TickAggregator, Tick};
@@ -628,6 +644,14 @@
 //! - `cargo clippy --all-features` (zero warnings)
 //! - `RUSTFLAGS="-D missing_docs" cargo doc --no-deps` (100% docs coverage)
 //! - `cargo-semver-checks` on release candidates
+//!
+//! # Orderflow integration
+//!
+//! `tickbar` is designed to sit below the Orderflow `of_core` crate as the
+//! optional tick-to-bar engine. `tickbar` owns aggregation mechanics and compact
+//! binary layouts; `of_core` owns symbol identity, canonical market-data types,
+//! data-quality flags, and strategy-facing snapshots. Keep that boundary
+//! feature-gated and additive.
 //!
 //! # Migration guide
 //!

@@ -22,7 +22,7 @@ Converts raw trade/quote ticks into OHLCV bars. One-pass state machine — **119
 | **Tick filtering** | Min/max price, max volume, max price jump (reject or skip) |
 | **Trading calendar** | Session-aware aggregation, cross-session bar finalization |
 | **Time alignment** | UTC or custom-offset interval boundaries (`:00`, `:15`, etc.) |
-| **Gap filling** | Empty bars for inactive periods, optional forward-fill |
+| **Gap filling** | Empty bars for inactive periods using previous-close OHLC |
 | **VWAP** | Per-bar volume-weighted average price |
 | **In-flight access** | Peek at the current partial bar at any time |
 | **Streaming iterator** | Python `for bar in agg:` drains completed bars |
@@ -33,6 +33,30 @@ Converts raw trade/quote ticks into OHLCV bars. One-pass state machine — **119
 | **Memory-mapped I/O** | `MmapTickReader` for binary tick files |
 | **Custom computation** | `BarComputation` trait for non-standard OHLCV logic |
 | **Python bindings** | Full API via maturin; zero-copy numpy/buffer protocol |
+
+---
+
+## Documentation
+
+Start here:
+
+- **[Handbook Home](./docs/handbook/README.md)** - detailed map for Rust,
+  Python, Orderflow integration, and operations.
+- **[Core Model](./docs/handbook/01-core-model.md)** - tick layout,
+  fixed-point values, bar semantics, filtering, sessions, and adjustments.
+- **[Rust API Reference](./docs/handbook/02-rust-api-reference.md)** -
+  public types, feature gates, ingestion contracts, and error behavior.
+- **[Python Binding Reference](./docs/handbook/03-python-binding-reference.md)** -
+  Python classes, zero-copy paths, lifecycle rules, and exceptions.
+- **[Orderflow Integration](./docs/handbook/04-orderflow-integration.md)** -
+  how tickbar fits under `of_core` without leaking implementation details.
+- **[Operational Guide](./docs/handbook/05-operational-guide.md)** -
+  replay, mmap files, validation, performance paths, and release checks.
+
+The README is intentionally complete enough for crates.io and PyPI users. The
+handbook is the exhaustive reference, following the same style as the
+Orderflow `of_core` documentation: public API inventory, contracts, examples,
+operational notes, and integration boundaries.
 
 ---
 
@@ -246,6 +270,19 @@ pub struct Tick {
 
 ## API Reference
 
+### Public contract summary
+
+| Contract | Status |
+|----------|--------|
+| `Tick` layout | 32-byte `repr(C)` record: `i64, i64, i64, u64` |
+| `Bar` layout | 48-byte `repr(C)` OHLCV record |
+| Checked ingestion | rejects timestamps older than the previous accepted tick |
+| Unchecked ingestion | caller guarantees sorting and validation |
+| Quote ticks | bid in `price`, ask in `volume`, zero effective volume |
+| Gap bars | previous close is carried into OHLC/VWAP with zero volume |
+| Feature gates | Arrow, Polars, and Python are optional integrations |
+| Semver policy | `0.2.0` is additive over `0.1.0`; avoid accidental breaks |
+
 ### Rust — Core types
 
 | Type | Purpose |
@@ -344,11 +381,15 @@ impl BarComputation for MedianBar {
 
 ### Gap filling and forward fill
 
+When `fill_gaps(true)` is enabled for time bars, missing windows are emitted as
+zero-volume bars. The current implementation carries the previous completed
+close into open, high, low, close, and VWAP for generated gap bars.
+
 ```rust
 let mut agg = TickAggregator::builder()
     .interval(Duration::from_secs(60))
     .fill_gaps(true)
-    .forward_fill(true)   // carry last close forward
+    .forward_fill(true)   // retained config switch; gap bars carry last close
     .symbol("SPY")
     .build()?;
 ```
@@ -481,6 +522,26 @@ Benchmarked on 70,000 synthetic ticks across 9 S&P 500 tickers via yfinance (Int
 | `push_from_bytes()` | 0 copies | Binary file replay |
 | `push_from_arrays()` | 1 copy (into Vec) | Ad-hoc scripts |
 | `push_tick()` / `push_ticks()` | N copies | Interactive use |
+
+---
+
+## Orderflow integration
+
+`tickbar` is designed to be used by the Orderflow Rust project under `of_core`.
+The intended boundary is narrow:
+
+- `tickbar` owns tick-to-bar mechanics, compact tick layout, bar completion
+  policies, and high-throughput ingestion.
+- `of_core` owns `SymbolId`, canonical trade/book schemas, data-quality flags,
+  strategy-facing analytics, and any `CompletedBar` wrapper type.
+- Orderflow should keep the dependency feature-gated so core analytics users do
+  not pay for tickbar unless they opt in.
+- Arrow, Polars, Python, and exchange-calendar interpretation should remain
+  optional layers, not assumptions in the `of_core` base contract.
+
+See [Orderflow Integration](./docs/handbook/04-orderflow-integration.md) for
+the full mapping from `TradePrint` and top-of-book data into `Tick`, and from
+`Bar` into Orderflow-facing completed bar snapshots.
 
 ---
 
