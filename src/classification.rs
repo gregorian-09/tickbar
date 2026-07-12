@@ -127,10 +127,7 @@ mod tests {
     fn test_classify_neutral_no_quote() {
         let mut classifier = TradeClassifier::new();
         let trade = Tick::from_trade(0, 100.0, 100.0);
-        assert_eq!(
-            classifier.classify_trade(&trade),
-            TradeDirection::Neutral
-        );
+        assert_eq!(classifier.classify_trade(&trade), TradeDirection::Neutral);
     }
 
     #[test]
@@ -143,10 +140,7 @@ mod tests {
         classifier.classify_trade(&trade1); // sets last_trade_price = 99
         let trade2 = Tick::from_trade(2, 100.0, 100.0);
         // price (100) == mid (100), but 100 > 99 (last) → Buy
-        assert_eq!(
-            classifier.classify_trade(&trade2),
-            TradeDirection::Buy
-        );
+        assert_eq!(classifier.classify_trade(&trade2), TradeDirection::Buy);
     }
 
     #[test]
@@ -158,10 +152,7 @@ mod tests {
         classifier.classify_trade(&trade1); // sets last_trade_price = 101
         let trade2 = Tick::from_trade(2, 100.0, 100.0);
         // price (100) == mid (100), but 100 < 101 (last) → Sell
-        assert_eq!(
-            classifier.classify_trade(&trade2),
-            TradeDirection::Sell
-        );
+        assert_eq!(classifier.classify_trade(&trade2), TradeDirection::Sell);
     }
 
     #[test]
@@ -171,10 +162,7 @@ mod tests {
         classifier.update_quote(quote);
         let trade = Tick::from_trade(1, 100.0, 100.0);
         // price == mid, no prior trade → Neutral
-        assert_eq!(
-            classifier.classify_trade(&trade),
-            TradeDirection::Neutral
-        );
+        assert_eq!(classifier.classify_trade(&trade), TradeDirection::Neutral);
     }
 
     #[test]
@@ -186,10 +174,7 @@ mod tests {
         classifier.classify_trade(&trade);
         classifier.reset();
         assert!(classifier.last_mid_price().is_none());
-        assert_eq!(
-            classifier.classify_trade(&trade),
-            TradeDirection::Neutral
-        );
+        assert_eq!(classifier.classify_trade(&trade), TradeDirection::Neutral);
     }
 
     #[test]

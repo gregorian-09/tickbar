@@ -64,7 +64,7 @@ tickbar = { version = "0.2", features = ["polars-export"] }
 pip install tickbar
 ```
 
-Requires Python 3.9+. Ships pre-built wheels for Linux, macOS, Windows (x86_64, aarch64).
+Requires Python 3.11+. Ships pre-built wheels for Linux, macOS, Windows (x86_64, aarch64).
 
 ---
 
@@ -74,7 +74,9 @@ Requires Python 3.9+. Ships pre-built wheels for Linux, macOS, Windows (x86_64, 
 
 ```rust
 use std::time::Duration;
-use tickbar::{TickAggregator, Tick, TickFilter, TradingCalendar, TradeClassifier, BarType};
+use tickbar::{
+    BarType, Tick, TickAggregator, TickFilter, TradeClassifier, TradeDirection, TradingCalendar,
+};
 
 // 1-minute time bars
 let mut agg = TickAggregator::builder()
@@ -84,7 +86,7 @@ let mut agg = TickAggregator::builder()
 
 // Configure a filter
 let filter = TickFilter { max_price: 1_000_000, max_price_change: 10_000, ..Default::default() };
-agg.aggregator.set_filter(filter);
+agg.set_filter(filter);
 
 // Push ticks
 agg.push_tick(Tick::from_trade(0, 100.0, 1000.0))?;
@@ -487,8 +489,8 @@ Benchmarked on 70,000 synthetic ticks across 9 S&P 500 tickers via yfinance (Int
 ### 0.1.x → 0.2.0
 
 - `TickAggregator::process_batch()` signature unchanged (time bars only). Use `BarAggregator::with_bar_type()` for other bar types.
-- `Error::TickFiltered` removed; filtered ticks return `Error::InvalidConfiguration` instead.
-- `BarBuilder` gained a private `imbalance` field for future imbalance-bars support. Struct-literal construction from outside the crate is no longer possible (use `BarBuilder::new()`).
+- `BarBuilder` remains constructible with the same public fields as `0.1.x`.
+- Filtered ticks return `Error::InvalidConfiguration` when `TickFilter::reject` is enabled.
 - Python `Tick` constructor unchanged. Use `Tick.from_quote()` for quote ticks.
 - New Python classes: `TradeDirection`, `TradeClassifier`, `TickFilter`, `TradingCalendar`.
 - New Python constructors: `TickAggregator.volume_bar()`, `.tick_bar()`, `.dollar_bar()`.
@@ -498,11 +500,11 @@ Benchmarked on 70,000 synthetic ticks across 9 S&P 500 tickers via yfinance (Int
 
 ## Quality guarantees
 
-- **62 tests** (46 unit + 7 integration + 9 doc) pass on every commit
+- **73 tests** (46 unit + 9 integration + 18 doc) pass on every commit
 - **Zero clippy warnings** across all feature combinations
 - **100% docs coverage** (`#![deny(missing_docs)]`)
 - **cargo-semver-checks** on release candidates
-- **MSRV**: Rust 2024 edition (nightly)
+- **Rust edition**: 2024
 
 ---
 

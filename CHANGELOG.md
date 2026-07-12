@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - Unreleased
+
+### Added
+
+- Quote ticks with bid/ask, spread, and mid-price helpers
+- Lee-Ready trade classification
+- Tick filtering with configurable reject-or-skip behavior
+- Volume, tick-count, and dollar bar completion strategies
+- Session-aware aggregation with `TradingCalendar`
+- In-progress bar access via `current_bar`
+- Custom bar computation via `BarComputation`
+- Python Arrow IPC export and streaming iterator support
+
+### Fixed
+
+- Preserved `BarBuilder` struct-literal compatibility with `0.1.0`
+- Removed tracked local `.opencode` skill files from the crate branch
+
 ## [0.1.0] - 2026-05-27
 
 ### Added

@@ -624,7 +624,7 @@
 //!
 //! The repository CI enforces:
 //!
-//! - `cargo test --workspace` (46 unit + 7 integration + 9 doc tests)
+//! - `cargo test --workspace` (46 unit + 9 integration + 18 doc tests)
 //! - `cargo clippy --all-features` (zero warnings)
 //! - `RUSTFLAGS="-D missing_docs" cargo doc --no-deps` (100% docs coverage)
 //! - `cargo-semver-checks` on release candidates
@@ -635,11 +635,10 @@
 //!
 //! - **`process_batch` signature unchanged** — time bars only.
 //!   Use [`BarAggregator::with_bar_type`] for volume/tick/dollar bars.
-//! - **`Error::TickFiltered` removed** — filtered ticks return
-//!   [`Error::InvalidConfiguration`] instead.
-//! - **`BarBuilder` private field** — `imbalance` added for future
-//!   imbalance-bars support. Use [`BarBuilder::new()`] instead of struct
-//!   literals from outside the crate.
+//! - **`BarBuilder` remains constructible** — the public field set is
+//!   unchanged from `0.1.x`.
+//! - **Filtered ticks** return [`Error::InvalidConfiguration`] when
+//!   [`TickFilter::reject`] is enabled.
 //! - **New types** — [`BarType`], [`BarComputation`], [`TradeClassifier`],
 //!   [`TradeDirection`], [`TickFilter`], [`TickFilterError`],
 //!   [`TradingCalendar`].

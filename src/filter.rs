@@ -182,6 +182,10 @@ mod tests {
     #[test]
     fn test_disabled_when_zero() {
         let filter = TickFilter::default();
-        assert!(filter.check(&Tick::from_trade(0, 1_000_000.0, 1_000_000.0), None).is_ok());
+        assert!(
+            filter
+                .check(&Tick::from_trade(0, 1_000_000.0, 1_000_000.0), None)
+                .is_ok()
+        );
     }
 }

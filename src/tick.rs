@@ -105,11 +105,7 @@ impl Tick {
 
     /// Volume to use for bar aggregation (zero for quotes).
     pub fn effective_volume(&self) -> i64 {
-        if self.is_quote() {
-            0
-        } else {
-            self.volume
-        }
+        if self.is_quote() { 0 } else { self.volume }
     }
 }
 

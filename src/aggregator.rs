@@ -162,8 +162,11 @@ impl BarAggregator {
                 continue;
             }
             self.check_time_completion(tick.timestamp_nanos);
-            self.computation
-                .update(&mut self.current_bar, tick.effective_price(), tick.effective_volume());
+            self.computation.update(
+                &mut self.current_bar,
+                tick.effective_price(),
+                tick.effective_volume(),
+            );
             self.check_cumulative_completion();
         }
     }
@@ -201,7 +204,8 @@ impl BarAggregator {
             self.last_price = Some(price);
 
             self.check_time_completion(tick.timestamp_nanos);
-            self.computation.update(&mut self.current_bar, price, volume);
+            self.computation
+                .update(&mut self.current_bar, price, volume);
             self.check_cumulative_completion();
         }
         Ok(())
@@ -231,7 +235,8 @@ impl BarAggregator {
             self.last_price = Some(price);
 
             self.check_time_completion(tick.timestamp_nanos);
-            self.computation.update(&mut self.current_bar, price, volume);
+            self.computation
+                .update(&mut self.current_bar, price, volume);
             self.check_cumulative_completion();
         }
         Ok(())
@@ -246,7 +251,8 @@ impl BarAggregator {
                 continue;
             }
             self.check_time_completion(ts);
-            self.computation.update(&mut self.current_bar, prices[i], volumes[i]);
+            self.computation
+                .update(&mut self.current_bar, prices[i], volumes[i]);
             self.check_cumulative_completion();
         }
     }
@@ -402,6 +408,16 @@ impl TickAggregator {
         self.aggregator.peek_completed()
     }
 
+    /// Set or replace the tick filter on the underlying aggregator.
+    pub fn set_filter(&mut self, filter: TickFilter) {
+        self.aggregator.set_filter(filter);
+    }
+
+    /// Set or replace the trading calendar on the underlying aggregator.
+    pub fn set_calendar(&mut self, calendar: TradingCalendar) {
+        self.aggregator.set_calendar(calendar);
+    }
+
     /// Returns the in-progress (current) bar, if the aggregator has
     /// received at least one tick.
     pub fn current_bar(&self) -> Option<Bar> {
@@ -518,6 +534,12 @@ impl TickAggregatorBuilder {
         self
     }
 
+    /// Enable or disable forward-filling for generated gap bars.
+    pub fn forward_fill(mut self, enable: bool) -> Self {
+        self.forward_fill = enable;
+        self
+    }
+
     /// Set the symbol.
     pub fn symbol(mut self, symbol: impl Into<String>) -> Self {
         self.symbol = symbol.into();
@@ -544,11 +566,12 @@ impl TickAggregatorBuilder {
 
     /// Build the `TickAggregator`.
     pub fn build(self) -> crate::Result<TickAggregator> {
-        let bar_type = self.bar_type.or_else(|| {
-            self.interval.map(|interval| BarType::Time { interval })
-        }).ok_or_else(|| crate::Error::InvalidConfiguration(
-            "interval or bar_type is required".into(),
-        ))?;
+        let bar_type = self
+            .bar_type
+            .or_else(|| self.interval.map(|interval| BarType::Time { interval }))
+            .ok_or_else(|| {
+                crate::Error::InvalidConfiguration("interval or bar_type is required".into())
+            })?;
 
         let mut aggregator = BarAggregator::with_bar_type(
             bar_type,
@@ -641,17 +664,15 @@ impl TradingCalendar {
     /// Returns `(start, end)` for the matching session, or `(0, 0)` if
     /// the timestamp falls outside all sessions.
     pub fn session_at(&self, timestamp_nanos: i64) -> (i64, i64) {
-        let idx = self
-            .sessions
-            .binary_search_by(|&(start, end)| {
-                if timestamp_nanos < start {
-                    std::cmp::Ordering::Greater
-                } else if timestamp_nanos >= end {
-                    std::cmp::Ordering::Less
-                } else {
-                    std::cmp::Ordering::Equal
-                }
-            });
+        let idx = self.sessions.binary_search_by(|&(start, end)| {
+            if timestamp_nanos < start {
+                std::cmp::Ordering::Greater
+            } else if timestamp_nanos >= end {
+                std::cmp::Ordering::Less
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        });
         idx.ok().map(|i| self.sessions[i]).unwrap_or((0, 0))
     }
 }
@@ -819,8 +840,18 @@ mod tests {
     fn test_calendar_integration() {
         let sessions = vec![(0, 60_000_000_000)];
         let cal = TradingCalendar::new(sessions);
-        let tick_inside = Tick { timestamp_nanos: 30_000_000_000, price: 100, volume: 1000, flags: 0 };
-        let tick_outside = Tick { timestamp_nanos: 90_000_000_000, price: 200, volume: 500, flags: 0 };
+        let tick_inside = Tick {
+            timestamp_nanos: 30_000_000_000,
+            price: 100,
+            volume: 1000,
+            flags: 0,
+        };
+        let tick_outside = Tick {
+            timestamp_nanos: 90_000_000_000,
+            price: 200,
+            volume: 500,
+            flags: 0,
+        };
 
         let mut agg = BarAggregator::new(60_000_000_000, TimeAlignment::UTC, 8, 0, false, false, 0);
         agg = agg.with_calendar(cal);
@@ -850,14 +881,34 @@ mod tests {
     #[test]
     fn test_volume_bars() {
         let ticks = vec![
-            Tick { timestamp_nanos: 0, price: 100, volume: 1000, flags: 0 },
-            Tick { timestamp_nanos: 1, price: 110, volume: 2000, flags: 0 },
-            Tick { timestamp_nanos: 2, price: 105, volume: 1500, flags: 0 },
+            Tick {
+                timestamp_nanos: 0,
+                price: 100,
+                volume: 1000,
+                flags: 0,
+            },
+            Tick {
+                timestamp_nanos: 1,
+                price: 110,
+                volume: 2000,
+                flags: 0,
+            },
+            Tick {
+                timestamp_nanos: 2,
+                price: 105,
+                volume: 1500,
+                flags: 0,
+            },
         ];
         // threshold = 2500 → first bar after ticks 0+1 (3000 >= 2500)
         let mut agg = BarAggregator::with_bar_type(
             BarType::Volume { threshold: 2500 },
-            TimeAlignment::UTC, 8, 0, false, false, 0,
+            TimeAlignment::UTC,
+            8,
+            0,
+            false,
+            false,
+            0,
         );
         agg.ingest_ticks(&ticks).unwrap();
         let bars = agg.finalize();
@@ -874,15 +925,40 @@ mod tests {
     #[test]
     fn test_tick_bars() {
         let ticks = vec![
-            Tick { timestamp_nanos: 0, price: 100, volume: 1000, flags: 0 },
-            Tick { timestamp_nanos: 1, price: 101, volume: 500, flags: 0 },
-            Tick { timestamp_nanos: 2, price: 102, volume: 700, flags: 0 },
-            Tick { timestamp_nanos: 3, price: 103, volume: 900, flags: 0 },
+            Tick {
+                timestamp_nanos: 0,
+                price: 100,
+                volume: 1000,
+                flags: 0,
+            },
+            Tick {
+                timestamp_nanos: 1,
+                price: 101,
+                volume: 500,
+                flags: 0,
+            },
+            Tick {
+                timestamp_nanos: 2,
+                price: 102,
+                volume: 700,
+                flags: 0,
+            },
+            Tick {
+                timestamp_nanos: 3,
+                price: 103,
+                volume: 900,
+                flags: 0,
+            },
         ];
         // threshold = 3 ticks per bar
         let mut agg = BarAggregator::with_bar_type(
             BarType::TickCount { threshold: 3 },
-            TimeAlignment::UTC, 8, 0, false, false, 0,
+            TimeAlignment::UTC,
+            8,
+            0,
+            false,
+            false,
+            0,
         );
         agg.ingest_ticks(&ticks).unwrap();
         let bars = agg.finalize();
@@ -897,13 +973,28 @@ mod tests {
     #[test]
     fn test_dollar_bars() {
         let ticks = vec![
-            Tick { timestamp_nanos: 0, price: 100, volume: 1000, flags: 0 }, // $100K
-            Tick { timestamp_nanos: 1, price: 110, volume: 500, flags: 0 },  // $55K → $155K
+            Tick {
+                timestamp_nanos: 0,
+                price: 100,
+                volume: 1000,
+                flags: 0,
+            }, // $100K
+            Tick {
+                timestamp_nanos: 1,
+                price: 110,
+                volume: 500,
+                flags: 0,
+            }, // $55K → $155K
         ];
         // threshold = $120K → first bar completes after both ticks (155K >= 120K)
         let mut agg = BarAggregator::with_bar_type(
             BarType::Dollar { threshold: 120_000 },
-            TimeAlignment::UTC, 8, 0, false, false, 0,
+            TimeAlignment::UTC,
+            8,
+            0,
+            false,
+            false,
+            0,
         );
         agg.ingest_ticks(&ticks).unwrap();
         assert_eq!(agg.completed_bars.len(), 1);

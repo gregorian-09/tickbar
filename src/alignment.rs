@@ -28,9 +28,7 @@ impl TimeAlignment {
     /// truncating so that exchange-local boundaries are respected.
     pub fn align_to_interval(self, timestamp_nanos: i64, interval_nanos: i64) -> i64 {
         match self {
-            TimeAlignment::UTC => {
-                timestamp_nanos - (timestamp_nanos % interval_nanos)
-            }
+            TimeAlignment::UTC => timestamp_nanos - (timestamp_nanos % interval_nanos),
             TimeAlignment::Custom(offset_ns) => {
                 let adjusted = timestamp_nanos + offset_ns;
                 (adjusted - (adjusted % interval_nanos)) - offset_ns

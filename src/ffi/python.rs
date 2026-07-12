@@ -1,8 +1,12 @@
 use std::panic::{RefUnwindSafe, UnwindSafe};
 
-use crate::aggregator::{TickAggregator as RustTickAggregator, TradingCalendar as RustTradingCalendar};
+use crate::aggregator::{
+    TickAggregator as RustTickAggregator, TradingCalendar as RustTradingCalendar,
+};
 use crate::bar::BarSeries as RustBarSeries;
-use crate::classification::{TradeClassifier as RustTradeClassifier, TradeDirection as RustTradeDirection};
+use crate::classification::{
+    TradeClassifier as RustTradeClassifier, TradeDirection as RustTradeDirection,
+};
 use crate::filter::TickFilter as RustTickFilter;
 use crate::tick::Tick as RustTick;
 use pyo3::buffer::PyBuffer;
@@ -542,18 +546,21 @@ impl PyTickAggregator {
 
     /// Returns the in-progress bar as a list [ts, o, h, l, c, v, tc, vwap], or None.
     fn current_bar(&self) -> Option<[f64; 8]> {
-        self.inner.as_ref().and_then(|agg| agg.current_bar()).map(|b| {
-            [
-                b.timestamp_nanos as f64,
-                b.open as f64,
-                b.high as f64,
-                b.low as f64,
-                b.close as f64,
-                b.volume as f64,
-                b.tick_count as f64,
-                b.vwap as f64,
-            ]
-        })
+        self.inner
+            .as_ref()
+            .and_then(|agg| agg.current_bar())
+            .map(|b| {
+                [
+                    b.timestamp_nanos as f64,
+                    b.open as f64,
+                    b.high as f64,
+                    b.low as f64,
+                    b.close as f64,
+                    b.volume as f64,
+                    b.tick_count as f64,
+                    b.vwap as f64,
+                ]
+            })
     }
 
     /// Finalize aggregation and return the bar series.
