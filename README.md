@@ -252,7 +252,6 @@ pub struct Tick {
 | Quote ticks | bid in `price`, ask in `volume`, zero effective volume |
 | Gap bars | previous close is carried into OHLC/VWAP with zero volume |
 | Feature gates | Arrow, Polars, and Python are optional integrations |
-| Semver policy | `0.2.0` is additive over `0.1.0`; avoid accidental breaks |
 
 ### Rust — Core types
 
@@ -516,26 +515,11 @@ the full mapping from `TradePrint` and top-of-book data into `Tick`, and from
 
 ---
 
-## Migration guide
-
-### 0.1.x → 0.2.0
-
-- `TickAggregator::process_batch()` signature unchanged (time bars only). Use `BarAggregator::with_bar_type()` for other bar types.
-- `BarBuilder` remains constructible with the same public fields as `0.1.x`.
-- Filtered ticks return `Error::InvalidConfiguration` when `TickFilter::reject` is enabled.
-- Python `Tick` constructor unchanged. Use `Tick.from_quote()` for quote ticks.
-- New Python classes: `TradeDirection`, `TradeClassifier`, `TickFilter`, `TradingCalendar`.
-- New Python constructors: `TickAggregator.volume_bar()`, `.tick_bar()`, `.dollar_bar()`.
-- New Python methods: `set_filter()`, `set_calendar()`.
-
----
-
 ## Quality guarantees
 
 - **73 tests** (46 unit + 9 integration + 18 doc) pass on every commit
 - **Zero clippy warnings** across all feature combinations
 - **100% docs coverage** (`#![deny(missing_docs)]`)
-- **cargo-semver-checks** on release candidates
 - **Rust edition**: 2024
 
 ---

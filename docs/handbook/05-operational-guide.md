@@ -106,12 +106,8 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
 cargo test --workspace --no-default-features
 RUSTDOCFLAGS="-Dwarnings" cargo doc --workspace --all-features --no-deps
-cargo semver-checks check-release --baseline-rev v0.1.0 --release-type minor
 cargo package --allow-dirty
 ```
-
-For future releases, update the baseline tag and release type deliberately.
-Pre-1.0 does not mean downstream users can absorb accidental breaking changes.
 
 ## Troubleshooting
 

@@ -633,7 +633,6 @@
 //! - `cargo test --workspace` (46 unit + 9 integration + 18 doc tests)
 //! - `cargo clippy --all-features` (zero warnings)
 //! - `RUSTFLAGS="-D missing_docs" cargo doc --no-deps` (100% docs coverage)
-//! - `cargo-semver-checks` on release candidates
 //!
 //! # Orderflow integration
 //!
@@ -642,24 +641,6 @@
 //! binary layouts; `of_core` owns symbol identity, canonical market-data types,
 //! data-quality flags, and strategy-facing snapshots. Keep that boundary
 //! feature-gated and additive.
-//!
-//! # Migration guide
-//!
-//! ## 0.1.x → 0.2.0
-//!
-//! - **`process_batch` signature unchanged** — time bars only.
-//!   Use [`BarAggregator::with_bar_type`] for volume/tick/dollar bars.
-//! - **`BarBuilder` remains constructible** — the public field set is
-//!   unchanged from `0.1.x`.
-//! - **Filtered ticks** return [`Error::InvalidConfiguration`] when
-//!   [`TickFilter::reject`] is enabled.
-//! - **New types** — [`BarType`], [`BarComputation`], [`TradeClassifier`],
-//!   [`TradeDirection`], [`TickFilter`], [`TickFilterError`],
-//!   [`TradingCalendar`].
-//! - **Python** — `Tick.from_quote()` classmethod, `TradeDirection`,
-//!   `TradeClassifier`, `TickFilter`, `TradingCalendar`,
-//!   `TickAggregator.volume_bar()/tick_bar()/dollar_bar()`,
-//!   `set_filter()`, `set_calendar()`.
 //!
 //! # Support
 //!

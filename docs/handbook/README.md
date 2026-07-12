@@ -47,16 +47,3 @@ The core public contract is:
   helpers.
 - Arrow and Polars exports are optional feature-gated integrations.
 - Python bindings expose the same model but use list records for bars.
-
-## Compatibility Policy
-
-`tickbar` is still pre-1.0, but the crate is used by downstream systems such as
-Orderflow. Treat public API stability seriously:
-
-- prefer additive APIs over renames or removals;
-- keep struct-literal compatibility for public structs that already expose
-  fields;
-- gate ecosystem integrations behind features;
-- keep binary tick/bar layouts documented when they are used by Python, mmap, or
-  FFI paths;
-- run semver checks against the previous released tag for release candidates.

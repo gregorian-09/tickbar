@@ -280,9 +280,3 @@ and filter rejections.
 
 Library methods return `tickbar::Result<T>` where practical. Use unchecked
 paths only when upstream validation is already part of the pipeline.
-
-## Semver Notes
-
-`0.2.0` is expected to remain additive relative to `0.1.0`. Public structs with
-public fields, especially `Tick`, `Bar`, and `BarBuilder`, should not gain
-private fields without an explicit breaking-release decision.
