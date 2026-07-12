@@ -1,5 +1,6 @@
 .internal/
 target/
+dist/
 .venv/
 .idea/
 .opencode/

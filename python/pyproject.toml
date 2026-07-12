@@ -12,5 +12,5 @@ license = "MIT"
 authors = [{ name = "tickbar contributors" }]
 
 [tool.maturin]
-features = ["python"]
+features = ["python", "arrow-export"]
 manifest-path = "../Cargo.toml"
