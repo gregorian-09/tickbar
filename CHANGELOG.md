@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.2.0] - Unreleased
+## [0.2.0] - 2026-07-12
 
 ### Added
 
@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In-progress bar access via `current_bar`
 - Custom bar computation via `BarComputation`
 - Python Arrow IPC export and streaming iterator support
+- Long-form docs covering the core model, Rust API, Python binding, Orderflow integration, and operations
 
 ### Fixed
 

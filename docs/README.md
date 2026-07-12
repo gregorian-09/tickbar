@@ -15,6 +15,7 @@ operational rules for production ingestion and replay.
 4. [Python Binding Reference](./handbook/03-python-binding-reference.md)
 5. [Orderflow Integration](./handbook/04-orderflow-integration.md)
 6. [Operational Guide](./handbook/05-operational-guide.md)
+7. [0.2.0 Release Notes](./releases/0.2.0.md)
 
 ## Documentation Shape
 
