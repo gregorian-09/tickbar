@@ -453,10 +453,30 @@ impl PyTickAggregator {
         })?;
 
         let tick_size = std::mem::size_of::<RustTick>();
-        let n = data.len() / tick_size;
-        let ticks: &[RustTick] =
-            unsafe { std::slice::from_raw_parts(data.as_ptr() as *const RustTick, n) };
-        agg.aggregator.ingest_ticks_unchecked(ticks);
+        if data.len() % tick_size != 0 {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "tick bytes length must be a multiple of the 32-byte Tick record size",
+            ));
+        }
+        let ticks: Vec<RustTick> = data
+            .chunks_exact(tick_size)
+            .map(|record| {
+                let read_i64 = |offset| {
+                    let mut bytes = [0; 8];
+                    bytes.copy_from_slice(&record[offset..offset + 8]);
+                    i64::from_le_bytes(bytes)
+                };
+                let mut flag_bytes = [0; 8];
+                flag_bytes.copy_from_slice(&record[24..32]);
+                RustTick {
+                    timestamp_nanos: read_i64(0),
+                    price: read_i64(8),
+                    volume: read_i64(16),
+                    flags: u64::from_le_bytes(flag_bytes),
+                }
+            })
+            .collect();
+        agg.aggregator.ingest_ticks_unchecked(&ticks);
         Ok(())
     }
 
@@ -489,12 +509,39 @@ impl PyTickAggregator {
 
         fn array_ptr(obj: &Bound<'_, PyAny>) -> PyResult<*const i64> {
             let iface = obj.getattr("__array_interface__")?;
+            let typestr: String = iface.get_item("typestr")?.extract()?;
+            if !matches!(typestr.as_str(), "<i8" | ">i8" | "=i8") {
+                return Err(pyo3::exceptions::PyTypeError::new_err(
+                    "numpy inputs must use 64-bit integer arrays",
+                ));
+            }
+            if typestr == ">i8" && cfg!(target_endian = "little")
+                || typestr == "<i8" && cfg!(target_endian = "big")
+            {
+                return Err(pyo3::exceptions::PyTypeError::new_err(
+                    "numpy inputs must use native-endian integers",
+                ));
+            }
+            let strides = iface.get_item("strides")?;
+            if !strides.is_none() {
+                let strides: Vec<isize> = strides.extract()?;
+                if strides.len() != 1 || strides[0] != std::mem::size_of::<i64>() as isize {
+                    return Err(pyo3::exceptions::PyValueError::new_err(
+                        "numpy inputs must be contiguous one-dimensional arrays",
+                    ));
+                }
+            }
             let data: (usize, bool) = iface.get_item("data")?.extract()?;
             Ok(data.0 as *const i64)
         }
         fn array_len(obj: &Bound<'_, PyAny>) -> PyResult<usize> {
             let iface = obj.getattr("__array_interface__")?;
             let shape: Vec<usize> = iface.get_item("shape")?.extract()?;
+            if shape.len() != 1 {
+                return Err(pyo3::exceptions::PyValueError::new_err(
+                    "numpy inputs must be one-dimensional arrays",
+                ));
+            }
             Ok(shape[0])
         }
 
@@ -504,6 +551,15 @@ impl PyTickAggregator {
         let ts_ptr = array_ptr(&timestamps)?;
         let pr_ptr = array_ptr(&prices)?;
         let vo_ptr = array_ptr(&volumes)?;
+
+        if n == 0 {
+            return Ok(());
+        }
+        if ts_ptr.is_null() || pr_ptr.is_null() || vo_ptr.is_null() {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "numpy array data pointer is null",
+            ));
+        }
 
         let timestamps = unsafe { std::slice::from_raw_parts(ts_ptr, n) };
         let prices = unsafe { std::slice::from_raw_parts(pr_ptr, n) };
@@ -532,6 +588,21 @@ impl PyTickAggregator {
             .item_count()
             .min(prices.item_count())
             .min(volumes.item_count());
+
+        if timestamps.dimensions() != 1
+            || prices.dimensions() != 1
+            || volumes.dimensions() != 1
+            || !timestamps.is_c_contiguous()
+            || !prices.is_c_contiguous()
+            || !volumes.is_c_contiguous()
+        {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "buffer inputs must be contiguous one-dimensional arrays",
+            ));
+        }
+        if n == 0 {
+            return Ok(());
+        }
 
         // Safety: ReadOnlyCell<i64> is #[repr(transparent)] over UnsafeCell<i64>
         // which is #[repr(transparent)] over i64 – same layout & alignment.

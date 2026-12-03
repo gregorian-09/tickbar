@@ -110,6 +110,7 @@ impl Tick {
 }
 
 /// How to handle ticks with duplicate timestamps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DuplicatePolicy {
     /// Keep the first tick, discard subsequent duplicates.
     First,
@@ -155,6 +156,31 @@ impl TickBuffer {
     /// Returns `OutOfOrderTick` if the tick's timestamp is earlier
     /// than the last tick and unordered mode is disabled.
     pub fn push(&mut self, tick: Tick) -> Result<(), super::Error> {
+        let insertion = self
+            .data
+            .binary_search_by_key(&tick.timestamp_nanos, |t| t.timestamp_nanos);
+
+        if let Ok(index) = insertion {
+            match self.duplicate_policy {
+                DuplicatePolicy::First => return Ok(()),
+                DuplicatePolicy::Last => {
+                    let last_equal = self.data[index..].partition_point(|existing| {
+                        existing.timestamp_nanos == tick.timestamp_nanos
+                    }) + index
+                        - 1;
+                    self.data[last_equal] = tick;
+                    return Ok(());
+                }
+                DuplicatePolicy::All => {}
+                DuplicatePolicy::Error => {
+                    return Err(super::Error::InvalidConfiguration(format!(
+                        "duplicate tick timestamp: {}",
+                        tick.timestamp_nanos
+                    )));
+                }
+            }
+        }
+
         if !self.allow_unordered {
             if let Some(last) = self.data.last()
                 && tick.timestamp_nanos < last.timestamp_nanos
@@ -165,10 +191,7 @@ impl TickBuffer {
                 });
             }
         } else {
-            let pos = self
-                .data
-                .binary_search_by_key(&tick.timestamp_nanos, |t| t.timestamp_nanos)
-                .unwrap_or_else(|e| e);
+            let pos = insertion.unwrap_or_else(|e| e);
             self.data.insert(pos, tick);
             return Ok(());
         }
@@ -216,26 +239,71 @@ impl TickBuffer {
     }
 }
 
-/// Iterator over `Tick` values from a memory-mapped file.
+/// Iterator over `Tick` values from a packed binary file.
 ///
 /// Expects the file to contain consecutive 32-byte binary `Tick` records.
 pub struct MmapTickReader {
-    mmap: Mmap,
+    data: TickData,
     cursor: usize,
 }
 
+enum TickData {
+    Mapped(Mmap),
+    Owned(Vec<u8>),
+}
+
+impl TickData {
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            TickData::Mapped(mmap) => mmap,
+            TickData::Owned(bytes) => bytes,
+        }
+    }
+}
+
 impl MmapTickReader {
-    /// Open and memory-map a file for tick reading.
+    /// Read a packed tick file into owned memory.
     pub fn open(path: impl AsRef<Path>) -> std::io::Result<Self> {
+        let data = std::fs::read(path)?;
+        Self::validate_length(data.len() as u64)?;
+        Ok(MmapTickReader {
+            data: TickData::Owned(data),
+            cursor: 0,
+        })
+    }
+
+    /// Open and memory-map a file for tick reading.
+    ///
+    /// # Safety
+    ///
+    /// The file must not be modified or truncated while the reader exists.
+    pub unsafe fn open_mmap(path: impl AsRef<Path>) -> std::io::Result<Self> {
         let file = File::open(path.as_ref())?;
+        Self::validate_length(file.metadata()?.len())?;
+        // SAFETY: The caller promises not to mutate or truncate the backing file
+        // while this mapping remains alive.
         let mmap = unsafe { Mmap::map(&file)? };
-        Ok(MmapTickReader { mmap, cursor: 0 })
+        Ok(MmapTickReader {
+            data: TickData::Mapped(mmap),
+            cursor: 0,
+        })
+    }
+
+    fn validate_length(length: u64) -> std::io::Result<()> {
+        let record_size = std::mem::size_of::<Tick>() as u64;
+        if length.checked_rem(record_size) != Some(0) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "tick file length must be a multiple of the Tick record size",
+            ));
+        }
+        Ok(())
     }
 
     /// Return the number of remaining ticks.
     pub fn remaining(&self) -> usize {
-        let remaining_bytes = self.mmap.len().saturating_sub(self.cursor);
-        remaining_bytes / 32
+        let remaining_bytes = self.data.as_slice().len().saturating_sub(self.cursor);
+        remaining_bytes / std::mem::size_of::<Tick>()
     }
 }
 
@@ -243,11 +311,17 @@ impl Iterator for MmapTickReader {
     type Item = Tick;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.cursor + 32 > self.mmap.len() {
+        let tick_size = std::mem::size_of::<Tick>();
+        if self.cursor + tick_size > self.data.as_slice().len() {
             return None;
         }
-        let tick = unsafe { std::ptr::read(self.mmap[self.cursor..].as_ptr() as *const Tick) };
-        self.cursor += 32;
+        // SAFETY: the bytes contain a complete Tick-sized record. The unaligned
+        // read accepts any byte-buffer alignment and all Tick fields accept any
+        // bit pattern.
+        let tick = unsafe {
+            std::ptr::read_unaligned(self.data.as_slice()[self.cursor..].as_ptr() as *const Tick)
+        };
+        self.cursor += tick_size;
         Some(tick)
     }
 }
@@ -325,5 +399,60 @@ mod tests {
         // Should now be sorted: [ts=0, ts=1_000_000_000]
         assert_eq!(buf.as_slice()[0].timestamp_nanos, 0);
         assert_eq!(buf.as_slice()[1].timestamp_nanos, 1_000_000_000);
+    }
+
+    #[test]
+    fn test_tick_buffer_duplicate_policies() {
+        let first = Tick::from_trade(1, 100.0, 10.0);
+        let replacement = Tick::from_trade(1, 101.0, 20.0);
+
+        let mut keep_first = TickBuffer::new("A").with_duplicate_policy(DuplicatePolicy::First);
+        keep_first.push(first).unwrap();
+        keep_first.push(replacement).unwrap();
+        assert_eq!(keep_first.as_slice().len(), 1);
+        assert_eq!(keep_first.as_slice()[0].price, 100);
+
+        let mut keep_last = TickBuffer::new("A").with_duplicate_policy(DuplicatePolicy::Last);
+        keep_last.push(first).unwrap();
+        keep_last.push(replacement).unwrap();
+        assert_eq!(keep_last.as_slice().len(), 1);
+        assert_eq!(keep_last.as_slice()[0].price, 101);
+
+        let mut keep_all = TickBuffer::new("A").with_duplicate_policy(DuplicatePolicy::All);
+        keep_all.push(first).unwrap();
+        keep_all.push(replacement).unwrap();
+        assert_eq!(keep_all.as_slice().len(), 2);
+
+        let mut reject = TickBuffer::new("A").with_duplicate_policy(DuplicatePolicy::Error);
+        reject.push(first).unwrap();
+        assert!(reject.push(replacement).is_err());
+    }
+
+    #[test]
+    fn test_owned_tick_reader_decodes_packed_records() {
+        let expected = Tick {
+            timestamp_nanos: 42,
+            price: -17,
+            volume: 99,
+            flags: 1,
+        };
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&expected.timestamp_nanos.to_ne_bytes());
+        bytes.extend_from_slice(&expected.price.to_ne_bytes());
+        bytes.extend_from_slice(&expected.volume.to_ne_bytes());
+        bytes.extend_from_slice(&expected.flags.to_ne_bytes());
+        let mut reader = MmapTickReader {
+            data: TickData::Owned(bytes),
+            cursor: 0,
+        };
+
+        assert_eq!(reader.remaining(), 1);
+        let tick = reader.next().expect("one complete record");
+        assert_eq!(tick.timestamp_nanos, expected.timestamp_nanos);
+        assert_eq!(tick.price, expected.price);
+        assert_eq!(tick.volume, expected.volume);
+        assert_eq!(tick.flags, expected.flags);
+        assert_eq!(reader.remaining(), 0);
+        assert!(reader.next().is_none());
     }
 }

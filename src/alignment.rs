@@ -13,9 +13,9 @@ impl TimeAlignment {
         match self {
             TimeAlignment::UTC => {
                 let nanos_per_day = 86_400_000_000_000;
-                timestamp_nanos - (timestamp_nanos % nanos_per_day)
+                timestamp_nanos.saturating_sub(timestamp_nanos.rem_euclid(nanos_per_day))
             }
-            TimeAlignment::Custom(offset_ns) => timestamp_nanos + offset_ns,
+            TimeAlignment::Custom(offset_ns) => timestamp_nanos.saturating_add(offset_ns),
         }
     }
 
@@ -27,11 +27,18 @@ impl TimeAlignment {
     /// For `TimeAlignment::Custom(offset)`, the offset is applied before
     /// truncating so that exchange-local boundaries are respected.
     pub fn align_to_interval(self, timestamp_nanos: i64, interval_nanos: i64) -> i64 {
+        if interval_nanos <= 0 {
+            return timestamp_nanos;
+        }
         match self {
-            TimeAlignment::UTC => timestamp_nanos - (timestamp_nanos % interval_nanos),
+            TimeAlignment::UTC => {
+                timestamp_nanos.saturating_sub(timestamp_nanos.rem_euclid(interval_nanos))
+            }
             TimeAlignment::Custom(offset_ns) => {
-                let adjusted = timestamp_nanos + offset_ns;
-                (adjusted - (adjusted % interval_nanos)) - offset_ns
+                let adjusted = timestamp_nanos.saturating_add(offset_ns);
+                adjusted
+                    .saturating_sub(adjusted.rem_euclid(interval_nanos))
+                    .saturating_sub(offset_ns)
             }
         }
     }

@@ -136,7 +136,7 @@
 //! | Feature | Description | Default |
 //! |---------|-------------|---------|
 //! | `python` | PyO3 bindings for maturin | yes |
-//! | `arrow-export` | Arrow IPC export via [`BarSeries::to_arrow`] | no |
+//! | `arrow-export` | Arrow IPC export through `BarSeries` | no |
 //! | `polars-export` | Polars DataFrame export + arrow | no |
 //!
 //! # Quick start
@@ -435,9 +435,10 @@
 //! assert_eq!(series.as_slice()[0].volume, 400_000);     // 100_000 * 4
 //! ```
 //!
-//! # Memory-mapped file reader
+//! # Binary file reader
 //!
-//! Read packed 32-byte `Tick` binary files via mmap:
+//! Read packed 32-byte `Tick` binary files. `open` reads into owned memory;
+//! `open_mmap` maps the file and requires the caller to keep it unchanged:
 //!
 //! ```rust
 //! use tickbar::{MmapTickReader, BarAggregator, TimeAlignment};
@@ -454,6 +455,8 @@
 //!     let bars = agg.finalize();
 //!     println!("{} bars from mmap", bars.as_slice().len());
 //! }
+//! // SAFETY: The backing file stays unchanged while the reader exists.
+//! let _mapped = unsafe { MmapTickReader::open_mmap("/tmp/ticks.bin") };
 //! ```
 //!
 //! # CSV export
@@ -587,12 +590,12 @@
 //!
 //! Benchmarked on 70K synthetic ticks from 9 S&P tickers via yfinance.
 //!
-//! ## Zero-copy data paths
+//! ## Data paths
 //!
 //! | Method | Copies | Best for |
 //! |--------|--------|----------|
 //! | `push_from_buffer()` / `push_from_numpy()` | 0 | Production Python pipelines |
-//! | `push_from_bytes()` | 0 | Binary file replay |
+//! | `push_from_bytes()` | 1 (decoded records) | Packed binary replay |
 //! | `ingest_ticks_unchecked()` | 0 | Rust hot path |
 //! | `ingest_from_arrays()` | 0 | Rust slice input |
 //! | `push_from_arrays()` | 1 (into Vec) | Ad-hoc Python scripts |

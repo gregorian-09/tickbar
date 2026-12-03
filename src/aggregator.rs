@@ -38,6 +38,7 @@ pub struct BarAggregator {
     _forward_fill: bool,
     last_timestamp: Option<i64>,
     last_price: Option<i64>,
+    has_seen_tick: bool,
     last_session: Option<(i64, i64)>,
     filter: Option<TickFilter>,
     computation: Arc<dyn BarComputation>,
@@ -57,7 +58,7 @@ impl BarAggregator {
     ) -> Self {
         Self::with_bar_type(
             BarType::Time {
-                interval: Duration::from_nanos(interval_nanos as u64),
+                interval: Duration::from_nanos(interval_nanos.max(0) as u64),
             },
             alignment,
             price_scale,
@@ -80,9 +81,9 @@ impl BarAggregator {
     ) -> Self {
         let interval_nanos = match &bar_type {
             BarType::Time { interval } => {
-                let nanos = interval.as_nanos() as i64;
+                let nanos = interval.as_nanos().min(i64::MAX as u128) as i64;
                 let aligned_start = alignment.align_to_interval(first_tick_ts, nanos);
-                let end = aligned_start + nanos;
+                let end = aligned_start.saturating_add(nanos);
                 return BarAggregator {
                     current_bar: BarBuilder::new(aligned_start, end),
                     completed_bars: Vec::new(),
@@ -95,6 +96,7 @@ impl BarAggregator {
                     _forward_fill: forward_fill,
                     last_timestamp: None,
                     last_price: None,
+                    has_seen_tick: false,
                     last_session: None,
                     filter: None,
                     computation: Arc::new(DefaultComputation),
@@ -115,10 +117,29 @@ impl BarAggregator {
             _forward_fill: forward_fill,
             last_timestamp: None,
             last_price: None,
+            has_seen_tick: false,
             last_session: None,
             filter: None,
             computation: Arc::new(DefaultComputation),
             calendar: None,
+        }
+    }
+
+    fn validate_bar_type(bar_type: &BarType) -> crate::Result<()> {
+        let valid = match bar_type {
+            BarType::Time { interval } => {
+                let nanos = interval.as_nanos();
+                nanos > 0 && nanos <= i64::MAX as u128
+            }
+            BarType::Volume { threshold } | BarType::Dollar { threshold } => *threshold > 0,
+            BarType::TickCount { threshold } => *threshold > 0,
+        };
+        if valid {
+            Ok(())
+        } else {
+            Err(crate::Error::InvalidConfiguration(
+                "bar intervals and thresholds must be positive and representable".into(),
+            ))
         }
     }
 
@@ -167,6 +188,7 @@ impl BarAggregator {
                 tick.effective_price(),
                 tick.effective_volume(),
             );
+            self.has_seen_tick = true;
             self.check_cumulative_completion();
         }
     }
@@ -206,6 +228,7 @@ impl BarAggregator {
             self.check_time_completion(tick.timestamp_nanos);
             self.computation
                 .update(&mut self.current_bar, price, volume);
+            self.has_seen_tick = true;
             self.check_cumulative_completion();
         }
         Ok(())
@@ -237,6 +260,7 @@ impl BarAggregator {
             self.check_time_completion(tick.timestamp_nanos);
             self.computation
                 .update(&mut self.current_bar, price, volume);
+            self.has_seen_tick = true;
             self.check_cumulative_completion();
         }
         Ok(())
@@ -253,12 +277,19 @@ impl BarAggregator {
             self.check_time_completion(ts);
             self.computation
                 .update(&mut self.current_bar, prices[i], volumes[i]);
+            self.has_seen_tick = true;
             self.check_cumulative_completion();
         }
     }
 
     /// Check time-based bar completion (before tick update).
     fn check_time_completion(&mut self, ts: i64) {
+        if matches!(&self.bar_type, BarType::Time { .. }) && !self.has_seen_tick {
+            let nanos = self.interval_nanos;
+            let bar_start = self._alignment.align_to_interval(ts, nanos);
+            self.current_bar = BarBuilder::new(bar_start, bar_start.saturating_add(nanos));
+            return;
+        }
         if let BarType::Time { .. } = &self.bar_type
             && ts >= self.current_bar.end_time
         {
@@ -294,7 +325,14 @@ impl BarAggregator {
             && *last != current_session
         {
             self.finalize_current_bar();
-            self.start_new_bar(ts);
+            self.current_bar = match &self.bar_type {
+                BarType::Time { interval } => {
+                    let nanos = interval.as_nanos().min(i64::MAX as u128) as i64;
+                    let start = self._alignment.align_to_interval(ts, nanos);
+                    BarBuilder::new(start, start.saturating_add(nanos))
+                }
+                _ => BarBuilder::new(ts, ts),
+            };
         }
         self.last_session = Some(current_session);
         true
@@ -303,10 +341,24 @@ impl BarAggregator {
     fn start_new_bar(&mut self, ts: i64) {
         match &self.bar_type {
             BarType::Time { interval } => {
-                let nanos = interval.as_nanos() as i64;
+                let nanos = interval.as_nanos().min(i64::MAX as u128) as i64;
+                if nanos <= 0 {
+                    self.current_bar = BarBuilder::new(ts, ts);
+                    return;
+                }
+                if !self.fill_gaps {
+                    let bar_start = self._alignment.align_to_interval(ts, nanos);
+                    self.current_bar = BarBuilder::new(bar_start, bar_start.saturating_add(nanos));
+                    return;
+                }
                 // Advance past the just-finalized bar
                 let mut bar_start = self.current_bar.end_time;
-                let mut bar_end = bar_start + nanos;
+                let mut bar_end = bar_start.saturating_add(nanos);
+
+                if bar_end <= bar_start {
+                    self.current_bar = BarBuilder::new(bar_start, bar_end);
+                    return;
+                }
 
                 // Emit empty bars for any gaps between the last bar and ts
                 while ts >= bar_end {
@@ -324,7 +376,11 @@ impl BarAggregator {
                         });
                     }
                     bar_start = bar_end;
-                    bar_end = bar_start + nanos;
+                    bar_end = bar_start.saturating_add(nanos);
+                    if bar_end <= bar_start {
+                        self.current_bar = BarBuilder::new(bar_start, bar_end);
+                        return;
+                    }
                 }
                 self.current_bar = BarBuilder::new(bar_start, bar_end);
             }
@@ -445,6 +501,11 @@ impl TickAggregator {
         config: AggregatorConfig,
         symbol: &str,
     ) -> crate::Result<BarSeries> {
+        if config.interval_nanos <= 0 {
+            return Err(crate::Error::InvalidConfiguration(
+                "bar interval must be positive".into(),
+            ));
+        }
         let first_ts = ticks.first().map_or(0, |t| t.timestamp_nanos);
         let bar_type = BarType::Time {
             interval: Duration::from_nanos(config.interval_nanos as u64),
@@ -572,6 +633,7 @@ impl TickAggregatorBuilder {
             .ok_or_else(|| {
                 crate::Error::InvalidConfiguration("interval or bar_type is required".into())
             })?;
+        BarAggregator::validate_bar_type(&bar_type)?;
 
         let mut aggregator = BarAggregator::with_bar_type(
             bar_type,
@@ -639,9 +701,28 @@ pub struct TradingCalendar {
 }
 
 impl TradingCalendar {
-    /// Create a new `TradingCalendar` from a sorted list of sessions.
+    /// Create a calendar, sorting sessions and merging overlaps.
     pub fn new(sessions: Vec<(i64, i64)>) -> Self {
-        TradingCalendar { sessions }
+        let mut sessions: Vec<_> = sessions
+            .into_iter()
+            .filter(|(start, end)| start < end)
+            .collect();
+        sessions.sort_unstable_by_key(|&(start, _)| start);
+
+        let mut normalized: Vec<(i64, i64)> = Vec::with_capacity(sessions.len());
+        for (start, end) in sessions {
+            if let Some((_, previous_end)) = normalized.last_mut()
+                && start <= *previous_end
+            {
+                *previous_end = (*previous_end).max(end);
+            } else {
+                normalized.push((start, end));
+            }
+        }
+
+        TradingCalendar {
+            sessions: normalized,
+        }
     }
 
     /// Returns `true` if the given timestamp falls within a trading session.
@@ -707,6 +788,30 @@ mod tests {
         assert_eq!(bar.high, 110);
         assert_eq!(bar.low, 100);
         assert_eq!(bar.volume, 1500);
+    }
+
+    #[test]
+    fn test_builder_anchors_first_epoch_tick_without_filling_from_zero() {
+        let timestamp = 1_700_000_000_000_000_000;
+        let mut agg = TickAggregator::builder()
+            .interval(Duration::from_secs(60))
+            .build()
+            .unwrap();
+
+        agg.push_tick(Tick {
+            timestamp_nanos: timestamp,
+            price: 100,
+            volume: 1,
+            flags: 0,
+        })
+        .unwrap();
+
+        let bars = agg.finalize();
+        assert_eq!(bars.as_slice().len(), 1);
+        assert_eq!(
+            bars.as_slice()[0].timestamp_nanos,
+            timestamp - timestamp.rem_euclid(60_000_000_000)
+        );
     }
 
     #[test]
@@ -870,6 +975,15 @@ mod tests {
         assert!(cal.is_trading_time(43_200_000_000_000));
         assert!(!cal.is_trading_time(86_400_000_000_000));
         assert!(!cal.is_trading_time(100_000_000_000_000));
+    }
+
+    #[test]
+    fn test_calendar_sorts_and_merges_sessions() {
+        let calendar = TradingCalendar::new(vec![(20, 30), (0, 10), (8, 22), (40, 40)]);
+
+        assert_eq!(calendar.session_at(5), (0, 30));
+        assert_eq!(calendar.session_at(35), (0, 0));
+        assert_eq!(calendar.session_at(40), (0, 0));
     }
 
     #[test]

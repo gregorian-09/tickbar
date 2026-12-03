@@ -1,5 +1,6 @@
 .internal/
 target/
+docs/doxygen-html/
 dist/
 .venv/
 .idea/

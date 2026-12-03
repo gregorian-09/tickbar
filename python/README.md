@@ -124,7 +124,7 @@ agg.push_from_numpy(timestamps, prices, volumes)
 # Push from three Python lists — copied into Rust
 agg.push_from_arrays(timestamps, prices, volumes)
 
-# Push from packed bytes — 32 bytes per tick
+# Push from packed little-endian bytes — 32 bytes per tick (decoded into Rust)
 agg.push_from_bytes(data)
 
 # Finalize and get bars (consumes the aggregator)
@@ -155,9 +155,10 @@ agg.push_tick(Tick(100, 100.0, 1000.0))   # ts=100
 agg.push_tick(Tick(50, 99.0, 500.0))      # ts=50 — ValueError!
 ```
 
-The zero-copy methods (`push_from_buffer`, `push_from_numpy`, `push_from_bytes`)
-skip ordering validation for maximum throughput. Ensure your data is pre-sorted
-by timestamp before using them.
+The unchecked methods (`push_from_buffer`, `push_from_numpy`, `push_from_bytes`)
+skip ordering validation. Ensure your data is pre-sorted by timestamp before
+using them. `push_from_bytes` also decodes each little-endian record into Rust
+memory, so it is not zero-copy.
 
 After `finalize()`, the native aggregator is consumed. Any later ingestion call
 raises `ValueError("aggregator already finalized")`.
@@ -206,7 +207,7 @@ bars = agg.finalize()
 |--------|-----------|---------|-------------|
 | `push_from_buffer` | yes (PEP 3118) | 6-7M | Data in numpy/memoryview/array.array — fastest |
 | `push_from_numpy` | yes (`__array_interface__`) | 5-6.5M | Data already in numpy arrays |
-| `push_from_bytes` | yes | 5-6.5M | Data in packed binary buffers |
+| `push_from_bytes` | no (decoded) | varies | Data in packed binary buffers |
 | `push_from_arrays` | no (copied) | 2.5-3.5M | Data in Python lists |
 | `push_ticks` | mixed | ~0.9M | Batch of Tick objects |
 | `push_tick` | N/A | ~0.8M | Streaming one tick at a time |

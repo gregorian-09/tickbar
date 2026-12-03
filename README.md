@@ -30,7 +30,7 @@ Converts raw trade/quote ticks into OHLCV bars. One-pass state machine — **119
 | **Multi-symbol** | Rayon-based parallel aggregation |
 | **Corporate actions** | Split/dividend backward adjustment on completed series |
 | **Export** | CSV, Arrow IPC stream, Polars DataFrame |
-| **Memory-mapped I/O** | `MmapTickReader` for binary tick files |
+| **Binary replay** | `MmapTickReader` for owned or mmap-backed tick files |
 | **Custom computation** | `BarComputation` trait for non-standard OHLCV logic |
 | **Python bindings** | Full API via maturin; zero-copy numpy/buffer protocol |
 
@@ -259,7 +259,7 @@ pub struct Tick {
 |------|---------|
 | [`Tick`](https://docs.rs/tickbar/latest/tickbar/struct.Tick.html) | 32-byte market data tick (trade or quote) |
 | [`TickBuffer`](https://docs.rs/tickbar/latest/tickbar/struct.TickBuffer.html) | Batched tick ingestion with ordering/duplicate policies |
-| [`MmapTickReader`](https://docs.rs/tickbar/latest/tickbar/struct.MmapTickReader.html) | Memory-mapped iterator over binary tick files |
+| [`MmapTickReader`](https://docs.rs/tickbar/latest/tickbar/struct.MmapTickReader.html) | Iterator over owned or mmap-backed binary tick files |
 | [`BarAggregator`](https://docs.rs/tickbar/latest/tickbar/struct.BarAggregator.html) | Low-level aggregation engine |
 | [`TickAggregator`](https://docs.rs/tickbar/latest/tickbar/struct.TickAggregator.html) | High-level aggregator with builder API |
 | [`TickAggregatorBuilder`](https://docs.rs/tickbar/latest/tickbar/struct.TickAggregatorBuilder.html) | Builder for `TickAggregator` |
@@ -489,7 +489,7 @@ Benchmarked on 70,000 synthetic ticks across 9 S&P 500 tickers via yfinance (Int
 | Method | Copy count | Best for |
 |--------|-----------|----------|
 | `push_from_buffer()` / `push_from_numpy()` | 0 copies | Production pipelines with numpy/pandas |
-| `push_from_bytes()` | 0 copies | Binary file replay |
+| `push_from_bytes()` | 1 decode into Rust records | Packed binary replay |
 | `push_from_arrays()` | 1 copy (into Vec) | Ad-hoc scripts |
 | `push_tick()` / `push_ticks()` | N copies | Interactive use |
 

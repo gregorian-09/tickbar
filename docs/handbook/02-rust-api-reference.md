@@ -205,8 +205,10 @@ insertion behavior primarily enforces ordering or sorted insertion.
 
 ## MmapTickReader
 
-`MmapTickReader::open(path)` memory maps a file of tightly packed `Tick`
-records. The file length should be a multiple of `size_of::<Tick>()`.
+`MmapTickReader::open(path)` reads packed `Tick` records into owned memory. The
+file length must be a multiple of `size_of::<Tick>()`. For mmap-backed reading,
+use `open_mmap(path)`; it is unsafe because the file must stay unchanged while
+the mapping exists.
 
 Use this for deterministic binary replay:
 

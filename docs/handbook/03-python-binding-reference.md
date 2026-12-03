@@ -72,7 +72,7 @@ Lifecycle:
 | `push_from_arrays(ts, price, volume)` | copied list ingestion |
 | `push_from_numpy(ts, price, volume)` | zero-copy numpy array ingestion |
 | `push_from_buffer(ts, price, volume)` | zero-copy PEP 3118 buffer ingestion |
-| `push_from_bytes(data)` | zero-copy packed `Tick` bytes ingestion |
+| `push_from_bytes(data)` | packed little-endian `Tick` records, decoded into Rust |
 | `set_filter(TickFilter)` | installs validation filter |
 | `set_calendar(TradingCalendar)` | installs session filter |
 | `current_bar()` | returns active bar record or `None` |
@@ -137,9 +137,8 @@ Accepts tightly packed 32-byte Rust `Tick` records:
 | 16 | little-endian `i64` | volume or ask |
 | 24 | little-endian `u64` | flags |
 
-The current implementation reads complete records from the byte buffer. Any
-trailing bytes that do not form a complete tick are ignored by integer division
-of the buffer length.
+Records are decoded from little-endian bytes into Rust-owned values. The input
+length must be a multiple of 32; a partial trailing record raises `ValueError`.
 
 ## Filtering
 

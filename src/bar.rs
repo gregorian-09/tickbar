@@ -40,7 +40,7 @@ impl BarType {
     /// Returns the nanosecond interval for time-based bars, or 0 otherwise.
     pub fn interval_nanos(&self) -> i64 {
         match self {
-            BarType::Time { interval } => interval.as_nanos() as i64,
+            BarType::Time { interval } => interval.as_nanos().min(i64::MAX as u128) as i64,
             _ => 0,
         }
     }
@@ -227,24 +227,29 @@ impl BarSeries {
     /// The new interval must be an integer multiple of the current interval.
     /// Returns `InvalidConfiguration` if the new interval is not a multiple.
     pub fn resample(&self, new_interval_nanos: i64) -> Result<BarSeries, crate::Error> {
-        if new_interval_nanos % self.interval_nanos != 0 {
+        if self.interval_nanos <= 0
+            || new_interval_nanos <= self.interval_nanos
+            || new_interval_nanos % self.interval_nanos != 0
+        {
             return Err(crate::Error::InvalidConfiguration(
-                "new interval must be a multiple of the current interval".into(),
+                "new interval must be a positive multiple larger than the current interval".into(),
             ));
         }
-        let factor = (new_interval_nanos / self.interval_nanos) as usize;
+        let factor = usize::try_from(new_interval_nanos / self.interval_nanos).map_err(|_| {
+            crate::Error::InvalidConfiguration("resample interval ratio is too large".into())
+        })?;
         let mut out = BarSeries::new(self.symbol.clone(), new_interval_nanos);
 
         let mut i = 0;
         while i < self.bars.len() {
-            let chunk_end = (i + factor).min(self.bars.len());
+            let chunk_end = i.saturating_add(factor).min(self.bars.len());
             let first = &self.bars[i];
 
             let mut high = first.high;
             let mut low = first.low;
-            let mut volume = first.volume;
+            let mut volume = i128::from(first.volume);
             let mut tick_count = first.tick_count;
-            let mut vwap_num = first.vwap * first.volume;
+            let mut vwap_num = i128::from(first.vwap) * i128::from(first.volume);
 
             let last_idx = chunk_end - 1;
             for j in (i + 1)..chunk_end {
@@ -255,17 +260,24 @@ impl BarSeries {
                 if b.low < low {
                     low = b.low;
                 }
-                volume += b.volume;
-                tick_count += b.tick_count;
-                vwap_num += b.vwap * b.volume;
+                volume += i128::from(b.volume);
+                tick_count = tick_count.checked_add(b.tick_count).ok_or_else(|| {
+                    crate::Error::InvalidConfiguration("resampled tick count overflow".into())
+                })?;
+                vwap_num += i128::from(b.vwap) * i128::from(b.volume);
             }
 
             let last = &self.bars[last_idx];
             let vwap = if volume > 0 {
-                vwap_num / volume
+                i64::try_from(vwap_num / volume).map_err(|_| {
+                    crate::Error::InvalidConfiguration("resampled VWAP overflow".into())
+                })?
             } else {
                 last.close
             };
+            let volume = i64::try_from(volume).map_err(|_| {
+                crate::Error::InvalidConfiguration("resampled volume overflow".into())
+            })?;
 
             out.push(Bar {
                 timestamp_nanos: first.timestamp_nanos,
@@ -495,6 +507,12 @@ mod tests {
         let s = BarSeries::new("TEST", 60_000_000_000);
         let result = s.resample(90_000_000_000);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_resample_rejects_zero_source_interval() {
+        let s = BarSeries::new("TEST", 0);
+        assert!(s.resample(60_000_000_000).is_err());
     }
 
     #[test]
