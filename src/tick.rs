@@ -110,7 +110,7 @@ impl Tick {
 }
 
 /// How to handle ticks with duplicate timestamps.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DuplicatePolicy {
     /// Keep the first tick, discard subsequent duplicates.
     First,
