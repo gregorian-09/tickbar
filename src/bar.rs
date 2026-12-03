@@ -252,8 +252,7 @@ impl BarSeries {
             let mut vwap_num = i128::from(first.vwap) * i128::from(first.volume);
 
             let last_idx = chunk_end - 1;
-            for j in (i + 1)..chunk_end {
-                let b = &self.bars[j];
+            for b in &self.bars[i + 1..chunk_end] {
                 if b.high > high {
                     high = b.high;
                 }

@@ -453,7 +453,7 @@ impl PyTickAggregator {
         })?;
 
         let tick_size = std::mem::size_of::<RustTick>();
-        if data.len() % tick_size != 0 {
+        if data.len().checked_rem(tick_size) != Some(0) {
             return Err(pyo3::exceptions::PyValueError::new_err(
                 "tick bytes length must be a multiple of the 32-byte Tick record size",
             ));
