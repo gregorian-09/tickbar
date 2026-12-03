@@ -113,7 +113,7 @@ numpy arrays, memoryviews over compatible buffers, and some array-like objects.
 Caller obligations:
 
 - arrays must contain signed 64-bit integers;
-- arrays should be contiguous;
+- arrays must be one-dimensional and C-contiguous;
 - timestamps, prices, and volumes should share the same logical length;
 - data must remain alive for the duration of the call;
 - ticks should already be sorted by timestamp.
@@ -122,9 +122,9 @@ The method ingests up to the minimum length among the three arrays.
 
 ### `push_from_numpy`
 
-Uses numpy `__array_interface__` to get raw pointers. It has similar caller
-obligations to `push_from_buffer` and is primarily useful when numpy arrays are
-already the source representation.
+Uses numpy `__array_interface__` to get raw pointers. Inputs must be
+one-dimensional, C-contiguous, native-endian signed 64-bit arrays. It is
+primarily useful when numpy arrays are already the source representation.
 
 ### `push_from_bytes`
 

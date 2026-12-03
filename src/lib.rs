@@ -36,9 +36,9 @@
 //!
 //! ```toml
 //! [dependencies]
-//! tickbar = { version = "0.2", default-features = false }   # no Python bindings
-//! tickbar = { version = "0.2", features = ["arrow-export"] }  # + Arrow IPC
-//! tickbar = { version = "0.2", features = ["polars-export"] } # + Polars DataFrame
+//! tickbar = { version = "0.3", default-features = false }   # no Python bindings
+//! tickbar = { version = "0.3", features = ["arrow-export"] }  # + Arrow IPC
+//! tickbar = { version = "0.3", features = ["polars-export"] } # + Polars DataFrame
 //! ```
 //!
 //! # Long-form documentation

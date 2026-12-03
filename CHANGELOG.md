@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-03
+
+### Added
+
+- Unsafe `MmapTickReader::open_mmap` for callers that need mapped reads and can keep the file unchanged
+
+### Changed
+
+- `MmapTickReader::open` now reads into owned memory; use `open_mmap` for mapped access
+
+### Fixed
+
+- Correctly anchor the first time bar for epoch-scale timestamps and avoid filling time gaps when disabled
+- Align negative timestamps with floor-based interval boundaries and handle timestamp arithmetic overflow
+- Validate bar intervals, thresholds, resampling requests, and packed tick-file lengths
+- Apply configured duplicate-timestamp policies in `TickBuffer`
+- Normalize trading-calendar sessions by sorting and merging overlaps
+- Safely decode packed Python bytes and reject unsupported NumPy and buffer layouts
+
 ## [0.2.0] - 2026-07-12
 
 ### Added

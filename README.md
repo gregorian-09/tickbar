@@ -72,13 +72,13 @@ Optional feature flags:
 
 ```toml
 # Core only (no Python bindings)
-tickbar = { version = "0.2", default-features = false }
+tickbar = { version = "0.3", default-features = false }
 
 # Arrow IPC export
-tickbar = { version = "0.2", features = ["arrow-export"] }
+tickbar = { version = "0.3", features = ["arrow-export"] }
 
 # Polars DataFrame export (+ arrow)
-tickbar = { version = "0.2", features = ["polars-export"] }
+tickbar = { version = "0.3", features = ["polars-export"] }
 ```
 
 ### Python
@@ -266,6 +266,10 @@ pub struct Tick {
 | [`BarSeries`](https://docs.rs/tickbar/latest/tickbar/struct.BarSeries.html) | Completed OHLCV bar series for one symbol |
 | [`Bar`](https://docs.rs/tickbar/latest/tickbar/struct.Bar.html) | Single OHLCV bar (48 bytes, `repr(C)`) |
 | [`BarBuilder`](https://docs.rs/tickbar/latest/tickbar/struct.BarBuilder.html) | Mutable bar accumulator with VWAP tracking |
+
+`MmapTickReader::open(path)` reads a packed tick file into owned memory. To
+memory-map a file, use `unsafe { MmapTickReader::open_mmap(path)? }`; the file
+must remain unchanged while the reader exists.
 
 ### Rust — Pre-processing
 

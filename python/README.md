@@ -158,7 +158,9 @@ agg.push_tick(Tick(50, 99.0, 500.0))      # ts=50 — ValueError!
 The unchecked methods (`push_from_buffer`, `push_from_numpy`, `push_from_bytes`)
 skip ordering validation. Ensure your data is pre-sorted by timestamp before
 using them. `push_from_bytes` also decodes each little-endian record into Rust
-memory, so it is not zero-copy.
+memory, so it is not zero-copy. The buffer and NumPy methods require
+one-dimensional, contiguous signed 64-bit inputs; NumPy arrays must also use
+native byte order. Unsupported layouts raise an error.
 
 After `finalize()`, the native aggregator is consumed. Any later ingestion call
 raises `ValueError("aggregator already finalized")`.
@@ -186,6 +188,9 @@ The bytes must contain tightly packed `Tick` structs (32 bytes each):
 | 8 | `i64` | `price` (fixed-point) |
 | 16 | `i64` | `volume` (fixed-point) |
 | 24 | `u64` | `flags` (0=trade, 1=quote) |
+
+The input length must be a multiple of 32 bytes. A partial trailing record is
+rejected instead of being silently ignored.
 
 ```python
 import struct

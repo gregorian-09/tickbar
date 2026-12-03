@@ -1,5 +1,5 @@
 PROJECT_NAME           = tickbar
-PROJECT_NUMBER         = 0.2.0
+PROJECT_NUMBER         = 0.3.0
 PROJECT_BRIEF          = "High-performance tick-to-bar aggregation for Rust"
 
 OUTPUT_DIRECTORY       = docs
